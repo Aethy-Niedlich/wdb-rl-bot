@@ -17,3 +17,6 @@ data/
 checkpoints/
 runs/
 wandb/
+
+# Node.js dependencies
+node_modules/
