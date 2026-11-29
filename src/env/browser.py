@@ -1,7 +1,5 @@
 """
 Playwright environment for WDB.
-Launches a headless Chromium browser, injects a Box2D hook to read physics state,
-handles the guest login screen (two-step modal), and provides methods to step the environment.
 """
 
 import asyncio
@@ -30,12 +28,19 @@ class BrowserEnv:
                 "--disable-background-timer-throttling",
                 "--disable-renderer-backgrounding",
                 "--disable-backgrounding-occluded-windows",
-                "--disable-gpu"
+                "--disable-gpu",
+                "--use-gl=swiftshader", # Forces software WebGL rendering on Kaggle
+                "--enable-webgl"
             ]
         )
-        self.page = await self.browser.new_page()
         
-        # Inject hooks before navigating
+        # Create a context with a real User-Agent to avoid "headless" bot detection
+        context = await self.browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            viewport={"width": 1280, "height": 720}
+        )
+        self.page = await context.new_page()
+        
         await self._inject_hooks()
         
         logger.info(f"Navigating to room...")
@@ -43,54 +48,51 @@ class BrowserEnv:
         
         # --- Handle the Two-Step Guest Login ---
         logger.info("Waiting for room to load...")
-        await self.page.wait_for_timeout(3000) # Wait for main menu assets
+        await self.page.wait_for_timeout(5000) # Give Kaggle CPU time to load assets
+        
+        # Take a screenshot in case it fails
+        await self.page.screenshot(path="/kaggle/working/debug_step1.png")
         
         try:
-            # Step 1: Main menu login button
-            if await self.page.is_visible("text='Play without an account'"):
-                await self.page.click("text='Play without an account'")
-                logger.info("Clicked main menu 'Play without an account'")
-            elif await self.page.is_visible("text='Play as Guest'"):
-                await self.page.click("text='Play as Guest'")
-                logger.info("Clicked main menu 'Play as Guest'")
+            # Playwright's locator waits up to 5s for the element to exist
+            btn_main = self.page.get_by_text("Play without an account", exact=False)
+            if await btn_main.count() > 0:
+                await btn_main.first.click()
+                logger.info("Clicked Step 1: 'Play without an account'")
+            else:
+                btn_main = self.page.get_by_text("Play as Guest", exact=False)
+                await btn_main.first.click()
+                logger.info("Clicked Step 1: 'Play as Guest'")
 
-            # Wait for the Guest Settings modal to appear
-            await self.page.wait_for_timeout(1500)
-
-            # Step 2: Guest Settings modal button
-            if await self.page.is_visible("text='Play as Guest'"):
-                await self.page.click("text='Play as Guest'")
-                logger.info("Clicked Guest Settings 'Play as Guest'")
+            # Wait for the Guest Settings modal
+            await self.page.wait_for_timeout(2000)
+            await self.page.screenshot(path="/kaggle/working/debug_step2.png")
+            
+            # The second button is also "Play as Guest", usually inside the modal
+            btn_modal = self.page.get_by_text("Play as Guest", exact=True)
+            if await btn_modal.count() > 0:
+                await btn_modal.last.click()
+                logger.info("Clicked Step 2: 'Play as Guest' modal button")
                 
         except Exception as e:
             logger.warning(f"Error during login sequence: {e}")
             
-        # Wait for the game canvas to actually load
         logger.info("Waiting for game canvas to initialize...")
-        await self.page.wait_for_timeout(4000)
+        await self.page.wait_for_timeout(5000)
+        await self.page.screenshot(path="/kaggle/working/debug_step3.png")
         logger.info("Browser env started and Box2D hooks injected.")
 
     async def _inject_hooks(self):
-        """
-        Injects a JavaScript payload that wraps b2World.prototype.Step.
-        Uses setInterval to wait for b2World to be defined asynchronously.
-        """
         js_code = """
         window.__wdb_state = { tick: 0, bodies: [], ropes: [] };
-        
-        // Poll for b2World existence (Bonk.io loads scripts asynchronously)
         const hookInterval = setInterval(() => {
             if (typeof b2World !== 'undefined') {
                 clearInterval(hookInterval);
                 console.log("Box2D found! Hooking Step function...");
-                
                 const originalStep = b2World.prototype.Step;
                 b2World.prototype.Step = function(dt, velocityIterations, positionIterations) {
                     originalStep.call(this, dt, velocityIterations, positionIterations);
-                    
                     let state = { tick: window.__wdb_state.tick++, bodies: [], ropes: [] };
-                    
-                    // Extract Bodies
                     for (let b = this.GetBodyList(); b; b = b.GetNext()) {
                         if (!b.IsActive()) continue;
                         let pos = b.GetPosition();
@@ -98,47 +100,32 @@ class BrowserEnv:
                         let radius = null;
                         if (b.GetFixtureList()) {
                             let shape = b.GetFixtureList().GetShape();
-                            if (shape && shape.GetRadius) {
-                                radius = shape.GetRadius();
-                            }
+                            if (shape && shape.GetRadius) radius = shape.GetRadius();
                         }
                         state.bodies.push([b.GetUserData(), pos.x, pos.y, vel.x, vel.y, radius]);
                     }
-                    
-                    // Extract Ropes
                     for (let j = this.GetJointList(); j; j = j.GetNext()) {
-                        if (j.GetType() === 3) { // e_distanceJoint
+                        if (j.GetType() === 3) {
                             state.ropes.push([3, j.GetBodyA().GetUserData(), j.GetBodyB().GetUserData(), j.GetLength()]);
                         }
                     }
-                    
                     window.__wdb_state = state;
                 };
             }
-        }, 100); // Check every 100ms
+        }, 100);
         """
         await self.page.add_init_script(js_code)
 
     async def get_state(self) -> dict:
-        """Fetches the current physics state from the browser."""
         state = await self.page.evaluate("() => window.__wdb_state")
-        
-        if self.last_tick != -1:
-            tick_delta = state["tick"] - self.last_tick
-            if tick_delta > self.desync_threshold:
-                logger.warning(f"Desync detected! Jumped {tick_delta} ticks.")
-        
         self.last_tick = state["tick"]
         return state
 
     async def send_action(self, action_mask: dict):
-        """Sends keyboard inputs to the browser."""
         keys = {"left": "KeyA", "right": "KeyD", "up": "KeyW", "down": "KeyS", "grapple": "KeyT"}
-        
         for action_name, is_pressed in action_mask.items():
             key_code = keys.get(action_name)
             if not key_code: continue
-            
             if is_pressed:
                 await self.page.keyboard.down(key_code)
             else:
