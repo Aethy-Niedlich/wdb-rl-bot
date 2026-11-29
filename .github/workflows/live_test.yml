@@ -32,7 +32,7 @@ jobs:
 
       - name: Run Bot
         run: |
-          python src/env/eval_live.py --url "YOUR_ROOM_URL_HERE" --model "checkpoints/bc_best.pt"
+          python src/env/eval_live.py --url "https://bonk.io/553405champ" --model "checkpoints/bc_best.pt"
 
       - name: Upload Screenshots
         uses: actions/upload-artifact@v4
