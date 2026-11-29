@@ -5,14 +5,16 @@ import logging
 logger = logging.getLogger(__name__)
 
 class NodeEnv:
-    def __init__(self, bridge_dir: str = "bridge"):
+    def __init__(self, bridge_dir: str = "bridge", room_url: str = ""):
         self.bridge_dir = bridge_dir
+        self.room_url = room_url
         self.process = None
 
     def start(self):
-        logger.info("Starting Node.js Physics Bridge...")
+        logger.info(f"Starting Node.js Bridge for room: {self.room_url}")
+        # Pass the room_url as a command-line argument to Node
         self.process = subprocess.Popen(
-            ["node", "bridge_worker.mjs"],
+            ["node", "bridge_worker.mjs", self.room_url],
             cwd=self.bridge_dir,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -21,7 +23,6 @@ class NodeEnv:
             bufsize=1
         )
         
-        # Check if it crashed immediately
         init_line = self.process.stdout.readline()
         if not init_line:
             error_msg = self.process.stderr.read()
@@ -39,14 +40,12 @@ class NodeEnv:
             self.process.stdin.write(cmd)
             self.process.stdin.flush()
         except BrokenPipeError:
-            error_msg = self.process.stderr.read()
-            logger.error(f"Node crashed during step! Error:\n{error_msg}")
+            logger.error(f"Node crashed! Error:\n{self.process.stderr.read()}")
             raise RuntimeError("Node process died.")
         
         response_line = self.process.stdout.readline()
         if not response_line:
-            error_msg = self.process.stderr.read()
-            logger.error(f"Node died! Error:\n{error_msg}")
+            logger.error(f"Node died! Error:\n{self.process.stderr.read()}")
             raise RuntimeError("Node process died.")
             
         data = json.loads(response_line)
