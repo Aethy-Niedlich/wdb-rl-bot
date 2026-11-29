@@ -1,6 +1,7 @@
 """
 Playwright environment for WDB.
-Includes Stealth patches to bypass Cloudflare, and forced clicks.
+Targets the correct 'gameframe' iframe for UI interaction.
+Based on the proven logic from wdb-bot-autonomous/play.mjs.
 """
 
 import asyncio
@@ -28,7 +29,7 @@ class BrowserEnv:
                 "--disable-gpu",
                 "--use-gl=swiftshader",
                 "--enable-webgl",
-                "--disable-blink-features=AutomationControlled" # CRITICAL FOR CLOUDFLARE
+                "--disable-blink-features=AutomationControlled"
             ]
         )
         
@@ -39,49 +40,48 @@ class BrowserEnv:
         self.page = await context.new_page()
         
         # --- STEALTH PATCHES ---
-        # Hide the webdriver flag
         await self.page.add_init_script("""
             Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
             window.chrome = { runtime: {} };
-            const originalQuery = window.navigator.permissions.query;
-            window.navigator.permissions.query = (parameters) => (
-                parameters.name === 'notifications' ?
-                Promise.resolve({ state: Notification.permission }) :
-                originalQuery(parameters)
-            );
         """)
         
         await self._inject_hooks()
         
         logger.info(f"Navigating to {self.room_url}...")
         await self.page.goto(self.room_url)
-        await self.page.wait_for_timeout(5000)
         
-        logger.info("Attempting login sequence...")
+        logger.info("Waiting for iframe to load...")
+        await self.page.wait_for_timeout(8000) # Give the iframe time to appear
         
-        try:
-            # Step 1: Main menu
-            btn_main = self.page.get_by_text("Play without an account", exact=False)
-            if await btn_main.count() > 0:
-                await btn_main.first.click(force=True)
-                logger.info("Clicked Step 1: Play without an account")
-            else:
-                btn_main = self.page.get_by_text("Play as Guest", exact=False)
-                if await btn_main.count() > 0:
-                    await btn_main.first.click(force=True)
-                    logger.info("Clicked Step 1: Play as Guest")
-
-            await self.page.wait_for_timeout(2500)
-            await self.page.screenshot(path="debug_step2.png")
-            
-            # Step 2: Modal
-            btn_modal = self.page.get_by_text("Play as Guest", exact=True)
-            if await btn_modal.count() > 0:
-                await btn_modal.last.click(force=True)
-                logger.info("Clicked Step 2: Modal Play as Guest")
+        # --- THE CRITICAL FIX: TARGET THE IFRAME ---
+        game_frame = None
+        for frame in self.page.frames:
+            if "gameframe" in frame.url:
+                game_frame = frame
+                break
                 
-        except Exception as e:
-            logger.warning(f"Error during login sequence: {e}")
+        if not game_frame:
+            logger.error("Could not find the 'gameframe' iframe. Screenshotting for debug.")
+            await self.page.screenshot(path="debug_iframe_fail.png")
+        else:
+            logger.info("Found gameframe! Attempting login sequence...")
+            try:
+                # Step 1: Click the main menu 'Play as Guest' button
+                # We use .first() to grab the one on the main menu
+                await game_frame.get_by_text("Play as Guest", exact=False).first().click()
+                logger.info("Clicked Step 1: Main menu button.")
+                
+                # Step 2: Wait for the modal
+                await self.page.wait_for_timeout(1800)
+                
+                # Step 3: Click the modal 'Play as Guest' button
+                # We use .last() to grab the one in the modal
+                await game_frame.get_by_text("Play as Guest", exact=False).last().click()
+                logger.info("Clicked Step 2: Modal button.")
+                
+            except Exception as e:
+                logger.error(f"Error during login sequence: {e}")
+                await self.page.screenshot(path="debug_login_error.png")
 
         logger.info("Waiting for canvas...")
         await self.page.wait_for_timeout(5000)
