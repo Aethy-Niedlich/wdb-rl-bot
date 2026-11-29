@@ -1,7 +1,7 @@
 name: WDB Live Test
 
 on:
-  workflow_dispatch: # Allows you to run it manually from the Actions tab
+  workflow_dispatch:
 
 jobs:
   play_game:
@@ -24,17 +24,15 @@ jobs:
           playwright install-deps
 
       - name: Download Model
-        # If you committed bc_best.pt to the repo, skip this.
-        # Otherwise, you can use an action to download it from a URL.
-        run: |
-          mkdir -p checkpoints
-          # Add a wget/curl here to grab bc_best.pt if it's hosted somewhere
+        run: mkdir -p checkpoints
 
       - name: Run Bot
         run: |
-          python src/env/eval_live.py --url "https://bonk.io/553405champ" --model "checkpoints/bc_best.pt"
+          # Added -u for unbuffered logs so we can see prints in real-time
+          python -u src/env/eval_live.py --url "https://bonk.io/553405champ" --model "checkpoints/bc_best.pt"
 
       - name: Upload Screenshots
+        if: always() # This ensures screenshots upload even if the bot crashes
         uses: actions/upload-artifact@v4
         with:
           name: gameplay-screenshots
