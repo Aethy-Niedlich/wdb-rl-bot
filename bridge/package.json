@@ -1,0 +1,10 @@
+{
+  "name": "wdb-bridge",
+  "version": "1.0.0",
+  "description": "Node.js physics bridge for WDB RL Bot",
+  "main": "bridge_worker.mjs",
+  "type": "module",
+  "dependencies": {
+    "bonktools": "^1.1.0"
+  }
+}
