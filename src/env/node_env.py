@@ -21,22 +21,32 @@ class NodeEnv:
             bufsize=1
         )
         
+        # Check if it crashed immediately
         init_line = self.process.stdout.readline()
+        if not init_line:
+            error_msg = self.process.stderr.read()
+            logger.error(f"Node crashed on startup! Error:\n{error_msg}")
+            raise RuntimeError("Node failed to start.")
+            
         logger.info(f"Bridge output: {init_line.strip()}")
 
     def step(self, action_mask: int) -> tuple:
-        """Sends 6-bit action mask to Node, returns (obs, reward, done)."""
         if not self.process:
             raise RuntimeError("Environment not started.")
             
         cmd = json.dumps({"cmd": "step", "action_mask": action_mask}) + "\n"
-        self.process.stdin.write(cmd)
-        self.process.stdin.flush()
+        try:
+            self.process.stdin.write(cmd)
+            self.process.stdin.flush()
+        except BrokenPipeError:
+            error_msg = self.process.stderr.read()
+            logger.error(f"Node crashed during step! Error:\n{error_msg}")
+            raise RuntimeError("Node process died.")
         
         response_line = self.process.stdout.readline()
         if not response_line:
-            # Print stderr to debug engine crash
-            logger.error(f"Node stderr: {self.process.stderr.read()}")
+            error_msg = self.process.stderr.read()
+            logger.error(f"Node died! Error:\n{error_msg}")
             raise RuntimeError("Node process died.")
             
         data = json.loads(response_line)
