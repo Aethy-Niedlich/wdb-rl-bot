@@ -5,6 +5,6 @@
   "main": "bridge_worker.mjs",
   "type": "module",
   "dependencies": {
-    "bonktools": "^1.1.0"
+    "bonktools": "^0.2.7"
   }
 }
