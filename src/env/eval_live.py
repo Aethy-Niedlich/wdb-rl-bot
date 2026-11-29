@@ -8,6 +8,7 @@ import torch
 import logging
 import sys
 import os
+import time
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
@@ -26,27 +27,31 @@ def id_to_action_dict(action_id: int) -> dict:
         "grapple": bool(action_id & 32)
     }
 
-async def run_live_bot(room_url: str, model_path: str, max_ticks: int = 900):
+async def run_live_bot(room_url: str, model_path: str, max_seconds: int = 60):
     device = torch.device("cpu")
     model = WDBPolicy(obs_dim=122, vocab_size=32).to(device)
     if Path(model_path).exists():
         model.load_state_dict(torch.load(model_path, map_location=device))
-        print(f"Loaded model from {model_path}")
+        print(f"Loaded model from {model_path}", flush=True)
     model.eval()
     
     obs_builder = ObservationBuilder()
     env = BrowserEnv(room_url=room_url, headless=True)
     await env.start()
     
-    # Create a folder for the screenshots
     os.makedirs("match_screenshots", exist_ok=True)
     
     try:
-        print("Bot is running! Recording match...")
+        print("Bot is running! Recording match...", flush=True)
         last_processed_tick = -1
-        screenshot_counter = 0
+        start_time = time.time()
         
         while True:
+            # Safety timeout: Quit after X seconds even if ticks aren't advancing
+            if time.time() - start_time > max_seconds:
+                print(f"Timeout reached ({max_seconds}s). Stopping.", flush=True)
+                break
+
             state = await env.get_state()
             
             if state["tick"] > last_processed_tick:
@@ -66,22 +71,17 @@ async def run_live_bot(room_url: str, model_path: str, max_ticks: int = 900):
                 
                 await env.send_action(id_to_action_dict(action_id))
                 
-                # Take a screenshot every 150 ticks (5 seconds)
                 if state["tick"] % 150 == 0 and state["tick"] > 0:
                     await env.page.screenshot(path=f"match_screenshots/tick_{state['tick']}.png")
-                    print(f"Tick {state['tick']} | Action ID: {action_id} | Screenshot saved.")
-                    screenshot_counter += 1
-                
-                # Stop after max_ticks (default 30 seconds of gameplay)
-                if state["tick"] >= max_ticks:
-                    print("Match recording finished.")
-                    break
+                    print(f"Tick {state['tick']} | Action ID: {action_id} | Screenshot saved.", flush=True)
             
             await asyncio.sleep(0.01)
             
     except Exception as e:
-        print(f"Error: {e}")
+        print(f"Error: {e}", flush=True)
     finally:
+        # Always take a final screenshot to see where it ended up
+        await env.page.screenshot(path="match_screenshots/final_state.png")
         await env.close()
 
 if __name__ == "__main__":
