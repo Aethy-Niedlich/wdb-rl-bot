@@ -1,7 +1,7 @@
 """
 Playwright environment for WDB.
 Launches a headless Chromium browser, injects a Box2D hook to read physics state,
-handles the guest login screen, and provides methods to step the environment.
+handles the guest login screen (two-step modal), and provides methods to step the environment.
 """
 
 import asyncio
@@ -41,26 +41,33 @@ class BrowserEnv:
         logger.info(f"Navigating to room...")
         await self.page.goto(self.room_url)
         
-        # --- NEW: Handle the Guest Login ---
+        # --- Handle the Two-Step Guest Login ---
         logger.info("Waiting for room to load...")
-        await self.page.wait_for_timeout(3000) # Wait for assets to load
+        await self.page.wait_for_timeout(3000) # Wait for main menu assets
         
         try:
-            # Bonk.io usually has a "Play as Guest" or "Play without an account" button
-            # We try a few possible selectors just in case
-            if await self.page.is_visible("text=Play as Guest"):
-                await self.page.click("text=Play as Guest")
-                logger.info("Clicked 'Play as Guest'")
-            elif await self.page.is_visible("text=Play without an account"):
-                await self.page.click("text=Play without an account")
-                logger.info("Clicked 'Play without an account'")
-            else:
-                logger.info("No login button found, assuming already in lobby.")
+            # Step 1: Main menu login button
+            if await self.page.is_visible("text='Play without an account'"):
+                await self.page.click("text='Play without an account'")
+                logger.info("Clicked main menu 'Play without an account'")
+            elif await self.page.is_visible("text='Play as Guest'"):
+                await self.page.click("text='Play as Guest'")
+                logger.info("Clicked main menu 'Play as Guest'")
+
+            # Wait for the Guest Settings modal to appear
+            await self.page.wait_for_timeout(1500)
+
+            # Step 2: Guest Settings modal button
+            if await self.page.is_visible("text='Play as Guest'"):
+                await self.page.click("text='Play as Guest'")
+                logger.info("Clicked Guest Settings 'Play as Guest'")
+                
         except Exception as e:
-            logger.warning(f"Error clicking login: {e}")
+            logger.warning(f"Error during login sequence: {e}")
             
-        # Wait a moment for the game canvas to appear
-        await self.page.wait_for_timeout(3000)
+        # Wait for the game canvas to actually load
+        logger.info("Waiting for game canvas to initialize...")
+        await self.page.wait_for_timeout(4000)
         logger.info("Browser env started and Box2D hooks injected.")
 
     async def _inject_hooks(self):
