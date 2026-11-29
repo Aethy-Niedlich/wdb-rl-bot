@@ -1,6 +1,6 @@
 """
 Playwright environment for WDB.
-Targets the correct 'gameframe' iframe for UI interaction.
+Targets the correct 'gameframe' iframe, dismisses cookie banners, and handles login.
 """
 
 import asyncio
@@ -49,8 +49,27 @@ class BrowserEnv:
         await self.page.goto(self.room_url)
         
         logger.info("Waiting for iframe to load...")
-        await self.page.wait_for_timeout(8000) 
+        await self.page.wait_for_timeout(6000) 
         
+        # --- NEW: Dismiss Cookie Banner ---
+        logger.info("Attempting to dismiss cookie banner...")
+        try:
+            # Try clicking the OK button first
+            ok_btn = self.page.get_by_text("OK", exact=True)
+            if await ok_btn.count() > 0:
+                await ok_btn.first.click(timeout=2000)
+                logger.info("Clicked cookie banner OK button.")
+            else:
+                # If we can't find it, nuke any element containing cookie text
+                await self.page.evaluate("""
+                    const elements = Array.from(document.querySelectorAll('div, section'));
+                    const banner = elements.find(el => el.innerText && el.innerText.includes('Cookies and other technologies'));
+                    if (banner) banner.remove();
+                """)
+                logger.info("Removed cookie banner via DOM injection.")
+        except Exception as e:
+            logger.warning(f"Cookie dismissal failed or timed out: {e}")
+
         game_frame = None
         for frame in self.page.frames:
             if "gameframe" in frame.url:
@@ -63,7 +82,6 @@ class BrowserEnv:
         else:
             logger.info("Found gameframe! Attempting login sequence...")
             try:
-                # --- FIX: Removed () from .first and .last ---
                 # Step 1: Main menu button
                 btn_main = game_frame.get_by_text("Play as Guest", exact=False).first
                 await btn_main.click(force=True)
