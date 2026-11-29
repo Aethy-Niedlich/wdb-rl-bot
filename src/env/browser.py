@@ -1,7 +1,6 @@
 """
 Playwright environment for WDB.
 Targets the correct 'gameframe' iframe for UI interaction.
-Based on the proven logic from wdb-bot-autonomous/play.mjs.
 """
 
 import asyncio
@@ -39,7 +38,6 @@ class BrowserEnv:
         )
         self.page = await context.new_page()
         
-        # --- STEALTH PATCHES ---
         await self.page.add_init_script("""
             Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
             window.chrome = { runtime: {} };
@@ -51,9 +49,8 @@ class BrowserEnv:
         await self.page.goto(self.room_url)
         
         logger.info("Waiting for iframe to load...")
-        await self.page.wait_for_timeout(8000) # Give the iframe time to appear
+        await self.page.wait_for_timeout(8000) 
         
-        # --- THE CRITICAL FIX: TARGET THE IFRAME ---
         game_frame = None
         for frame in self.page.frames:
             if "gameframe" in frame.url:
@@ -61,22 +58,22 @@ class BrowserEnv:
                 break
                 
         if not game_frame:
-            logger.error("Could not find the 'gameframe' iframe. Screenshotting for debug.")
+            logger.error("Could not find the 'gameframe' iframe.")
             await self.page.screenshot(path="debug_iframe_fail.png")
         else:
             logger.info("Found gameframe! Attempting login sequence...")
             try:
-                # Step 1: Click the main menu 'Play as Guest' button
-                # We use .first() to grab the one on the main menu
-                await game_frame.get_by_text("Play as Guest", exact=False).first().click()
+                # --- FIX: Removed () from .first and .last ---
+                # Step 1: Main menu button
+                btn_main = game_frame.get_by_text("Play as Guest", exact=False).first
+                await btn_main.click(force=True)
                 logger.info("Clicked Step 1: Main menu button.")
                 
-                # Step 2: Wait for the modal
                 await self.page.wait_for_timeout(1800)
                 
-                # Step 3: Click the modal 'Play as Guest' button
-                # We use .last() to grab the one in the modal
-                await game_frame.get_by_text("Play as Guest", exact=False).last().click()
+                # Step 2: Modal button
+                btn_modal = game_frame.get_by_text("Play as Guest", exact=False).last
+                await btn_modal.click(force=True)
                 logger.info("Clicked Step 2: Modal button.")
                 
             except Exception as e:
