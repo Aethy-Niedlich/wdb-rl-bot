@@ -1,5 +1,6 @@
 """
 Playwright environment for WDB.
+Uses raw JS execution for clicking to bypass DOM overlay issues.
 """
 
 import asyncio
@@ -29,12 +30,11 @@ class BrowserEnv:
                 "--disable-renderer-backgrounding",
                 "--disable-backgrounding-occluded-windows",
                 "--disable-gpu",
-                "--use-gl=swiftshader", # Forces software WebGL rendering on Kaggle
+                "--use-gl=swiftshader",
                 "--enable-webgl"
             ]
         )
         
-        # Create a context with a real User-Agent to avoid "headless" bot detection
         context = await self.browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             viewport={"width": 1280, "height": 720}
@@ -46,41 +46,49 @@ class BrowserEnv:
         logger.info(f"Navigating to room...")
         await self.page.goto(self.room_url)
         
-        # --- Handle the Two-Step Guest Login ---
         logger.info("Waiting for room to load...")
-        await self.page.wait_for_timeout(5000) # Give Kaggle CPU time to load assets
+        await self.page.wait_for_timeout(5000)
         
-        # Take a screenshot in case it fails
-        await self.page.screenshot(path="/kaggle/working/debug_step1.png")
+        # Use raw JS to click buttons (bypasses Playwright overlay checks)
+        logger.info("Attempting login sequence...")
         
-        try:
-            # Playwright's locator waits up to 5s for the element to exist
-            btn_main = self.page.get_by_text("Play without an account", exact=False)
-            if await btn_main.count() > 0:
-                await btn_main.first.click()
-                logger.info("Clicked Step 1: 'Play without an account'")
-            else:
-                btn_main = self.page.get_by_text("Play as Guest", exact=False)
-                await btn_main.first.click()
-                logger.info("Clicked Step 1: 'Play as Guest'")
+        js_click_script = """
+        (function() {
+            let btns = Array.from(document.querySelectorAll('button, input, div'));
+            let target = btns.find(b => b.innerText && b.innerText.includes('Play without an account'));
+            if (!target) {
+                target = btns.find(b => b.innerText && b.innerText.trim() === 'Play as Guest');
+            }
+            if (target) {
+                target.click();
+                return true;
+            }
+            return false;
+        })()
+        """
+        
+        # Step 1: Click main menu login
+        clicked1 = await self.page.evaluate(js_click_script)
+        if clicked1:
+            logger.info("Clicked Step 1: Login button")
+        else:
+            logger.warning("Could not find Step 1 login button.")
 
-            # Wait for the Guest Settings modal
-            await self.page.wait_for_timeout(2000)
-            await self.page.screenshot(path="/kaggle/working/debug_step2.png")
-            
-            # The second button is also "Play as Guest", usually inside the modal
-            btn_modal = self.page.get_by_text("Play as Guest", exact=True)
-            if await btn_modal.count() > 0:
-                await btn_modal.last.click()
-                logger.info("Clicked Step 2: 'Play as Guest' modal button")
-                
-        except Exception as e:
-            logger.warning(f"Error during login sequence: {e}")
+        # Wait for the Guest Settings modal
+        await self.page.wait_for_timeout(2500)
+        await self.page.screenshot(path="debug_step2.png")
+        
+        # Step 2: Click the Guest Settings modal button
+        clicked2 = await self.page.evaluate(js_click_script)
+        if clicked2:
+            logger.info("Clicked Step 2: 'Play as Guest' modal button")
+        else:
+            logger.warning("Could not find Step 2 modal button.")
             
         logger.info("Waiting for game canvas to initialize...")
-        await self.page.wait_for_timeout(5000)
-        await self.page.screenshot(path="/kaggle/working/debug_step3.png")
-        logger.info("Browser env started and Box2D hooks injected.")
+        await self.page.wait_for_timeout(6000)
+        await self.page.screenshot(path="debug_step3.png")
+        logger.info("Browser env started.")
 
     async def _inject_hooks(self):
         js_code = """
