@@ -11,7 +11,6 @@ class NodeEnv:
 
     def start(self):
         logger.info("Starting Node.js Physics Bridge...")
-        # Launch the node process
         self.process = subprocess.Popen(
             ["node", "bridge_worker.mjs"],
             cwd=self.bridge_dir,
@@ -19,26 +18,25 @@ class NodeEnv:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            bufsize=1 # Line buffered
+            bufsize=1
         )
         
-        # Wait for the "Node Bridge Ready." message
         init_line = self.process.stdout.readline()
         logger.info(f"Bridge output: {init_line.strip()}")
 
-    def step(self, action_id: int) -> tuple:
-        """Sends action to Node, returns (obs, reward, done)."""
+    def step(self, action_mask: int) -> tuple:
+        """Sends 6-bit action mask to Node, returns (obs, reward, done)."""
         if not self.process:
             raise RuntimeError("Environment not started.")
             
-        # Send action
-        cmd = json.dumps({"cmd": "step", "action_id": action_id}) + "\n"
+        cmd = json.dumps({"cmd": "step", "action_mask": action_mask}) + "\n"
         self.process.stdin.write(cmd)
         self.process.stdin.flush()
         
-        # Read response
         response_line = self.process.stdout.readline()
         if not response_line:
+            # Print stderr to debug engine crash
+            logger.error(f"Node stderr: {self.process.stderr.read()}")
             raise RuntimeError("Node process died.")
             
         data = json.loads(response_line)
