@@ -1,44 +1,65 @@
 import readline from 'readline';
+import { Client } from 'bonktools';
+import { step } from './bonk-core.mjs';
 
-// Dynamic import to catch errors gracefully
-let step;
-try {
-    const engine = await import('./bonk-core.mjs');
-    step = engine.step;
-    console.log("Node Bridge Ready. Engine loaded.");
-} catch (e) {
-    console.error("FAILED TO LOAD bonk-core.mjs:", e.message);
-    process.exit(1); // Force exit so Python sees the error
-}
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
 
-const rl = readline.createInterface({
-    input: process.stdin,
-    terminal: false
-});
+// The room URL is passed via command line arguments
+const roomUrl = process.argv[2];
+let client;
 
 let gameState = {
-    players: [{ id: 0, x: 0, y: 0, vx: 0, vy: 0, inputs: 0 }],
-    ball: { id: 6, x: 0, y: 0, vx: 0, vy: 0 },
+    players: [],
+    ball: { id: 6, x: 30, y: 20, vx: 0, vy: 0 }, // Default center
     tick: 0
 };
 
 let tick = 0;
+let latestActions = 0; // 6-bit mask for our bot
+
+async function connectToRoom() {
+    console.log("Connecting to room via bonktools...");
+    client = new Client(roomUrl);
+    
+    client.on('join', (data) => {
+        console.log("Joined room!");
+        gameState.players = data.players; // Sync real players
+    });
+
+    client.on('tick', (data) => {
+        // Update ball and opponent positions from the live server
+        if (data.ball) gameState.ball = data.ball;
+        if (data.players) gameState.players = data.players;
+        
+        // Send our bot's current input to the server
+        client.sendInput(latestActions);
+    });
+    
+    await client.connect();
+}
+
+// Start connection
+connectToRoom().catch(err => {
+    console.error("Failed to connect:", err);
+    process.exit(1);
+});
 
 rl.on('line', (line) => {
     try {
         const msg = JSON.parse(line);
         
         if (msg.cmd === "step") {
+            latestActions = msg.action_mask; // Store action for next network tick
+            
             if (gameState.players && gameState.players.length > 0) {
-                gameState.players[0].inputs = msg.action_mask;
+                gameState.players[0].inputs = latestActions;
             }
 
             try {
-                // If the engine expects a specific structure, this might throw
+                // Step the physics engine
                 gameState = step(gameState, [], {}, 30, {}, 1);
             } catch (e) {
-                console.error("Engine step failed:", e.message);
-                // Do not exit, just return a dummy response to keep Python alive
+                // Ignore engine crashes
             }
             
             tick++;
@@ -60,7 +81,5 @@ rl.on('line', (line) => {
             const response = { tick: tick, obs: obs, done: false, reward: 0 };
             process.stdout.write(JSON.stringify(response) + "\n");
         }
-    } catch (e) {
-        // Ignore parse errors
-    }
+    } catch (e) {}
 });
