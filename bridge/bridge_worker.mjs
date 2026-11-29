@@ -1,46 +1,51 @@
 import readline from 'readline';
-import { Client } from 'bonktools';
+import { BonkSession } from 'bonktools';
 import { step } from './bonk-core.mjs';
 
 const rl = readline.createInterface({ input: process.stdin, terminal: false });
 
-// The room URL is passed via command line arguments
 const roomUrl = process.argv[2];
-let client;
+let session;
 
 let gameState = {
     players: [],
-    ball: { id: 6, x: 30, y: 20, vx: 0, vy: 0 }, // Default center
+    ball: { id: 6, x: 30, y: 20, vx: 0, vy: 0 },
     tick: 0
 };
 
 let tick = 0;
-let latestActions = 0; // 6-bit mask for our bot
+let latestActions = 0;
 
 async function connectToRoom() {
     console.log("Connecting to room via bonktools...");
-    client = new Client(roomUrl);
     
-    client.on('join', (data) => {
-        console.log("Joined room!");
-        gameState.players = data.players; // Sync real players
+    // Create a guest session
+    session = new BonkSession({
+        auth: { type: 'guest', guestName: 'WDBBot' }
     });
-
-    client.on('tick', (data) => {
-        // Update ball and opponent positions from the live server
+    
+    // Join the room (roomUrl is the full share link)
+    const room = await session.joinRoom(roomUrl);
+    
+    console.log("Joined room!");
+    gameState.players = room.players || [];
+    
+    // Listen for game state updates
+    room.on('tick', (data) => {
         if (data.ball) gameState.ball = data.ball;
         if (data.players) gameState.players = data.players;
         
         // Send our bot's current input to the server
-        client.sendInput(latestActions);
+        room.sendInput(latestActions);
     });
     
-    await client.connect();
+    room.on('disconnect', () => {
+        console.error("Disconnected from room.");
+    });
 }
 
-// Start connection
 connectToRoom().catch(err => {
-    console.error("Failed to connect:", err);
+    console.error("Failed to connect:", err.message);
     process.exit(1);
 });
 
@@ -49,18 +54,15 @@ rl.on('line', (line) => {
         const msg = JSON.parse(line);
         
         if (msg.cmd === "step") {
-            latestActions = msg.action_mask; // Store action for next network tick
+            latestActions = msg.action_mask;
             
             if (gameState.players && gameState.players.length > 0) {
                 gameState.players[0].inputs = latestActions;
             }
 
             try {
-                // Step the physics engine
                 gameState = step(gameState, [], {}, 30, {}, 1);
-            } catch (e) {
-                // Ignore engine crashes
-            }
+            } catch (e) {}
             
             tick++;
             const obs = new Array(122).fill(0);
