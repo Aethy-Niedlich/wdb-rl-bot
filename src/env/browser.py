@@ -1,6 +1,6 @@
 """
 Playwright environment for WDB.
-Uses force-click and iframe traversal to bypass UI overlays.
+Includes Stealth patches to bypass Cloudflare, and forced clicks.
 """
 
 import asyncio
@@ -23,7 +23,13 @@ class BrowserEnv:
         
         self.browser = await self.playwright.chromium.launch(
             headless=self.headless,
-            args=["--no-sandbox", "--disable-gpu", "--use-gl=swiftshader", "--enable-webgl"]
+            args=[
+                "--no-sandbox",
+                "--disable-gpu",
+                "--use-gl=swiftshader",
+                "--enable-webgl",
+                "--disable-blink-features=AutomationControlled" # CRITICAL FOR CLOUDFLARE
+            ]
         )
         
         context = await self.browser.new_context(
@@ -32,32 +38,50 @@ class BrowserEnv:
         )
         self.page = await context.new_page()
         
+        # --- STEALTH PATCHES ---
+        # Hide the webdriver flag
+        await self.page.add_init_script("""
+            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+            window.chrome = { runtime: {} };
+            const originalQuery = window.navigator.permissions.query;
+            window.navigator.permissions.query = (parameters) => (
+                parameters.name === 'notifications' ?
+                Promise.resolve({ state: Notification.permission }) :
+                originalQuery(parameters)
+            );
+        """)
+        
         await self._inject_hooks()
         
         logger.info(f"Navigating to {self.room_url}...")
         await self.page.goto(self.room_url)
         await self.page.wait_for_timeout(5000)
         
-        # Traverse all frames (Bonk.io sometimes puts the UI in an iframe)
-        for frame in self.page.frames:
-            try:
-                # Step 1: Main menu
-                if await frame.locator("text='Play without an account'").count() > 0:
-                    await frame.locator("text='Play without an account'").first.click(force=True)
-                    logger.info("Clicked Step 1: Play without an account")
-                elif await frame.locator("text='Play as Guest'").count() > 0:
-                    await frame.locator("text='Play as Guest'").first.click(force=True)
+        logger.info("Attempting login sequence...")
+        
+        try:
+            # Step 1: Main menu
+            btn_main = self.page.get_by_text("Play without an account", exact=False)
+            if await btn_main.count() > 0:
+                await btn_main.first.click(force=True)
+                logger.info("Clicked Step 1: Play without an account")
+            else:
+                btn_main = self.page.get_by_text("Play as Guest", exact=False)
+                if await btn_main.count() > 0:
+                    await btn_main.first.click(force=True)
                     logger.info("Clicked Step 1: Play as Guest")
 
-                await self.page.wait_for_timeout(2000)
-                await self.page.screenshot(path="debug_step2.png")
+            await self.page.wait_for_timeout(2500)
+            await self.page.screenshot(path="debug_step2.png")
+            
+            # Step 2: Modal
+            btn_modal = self.page.get_by_text("Play as Guest", exact=True)
+            if await btn_modal.count() > 0:
+                await btn_modal.last.click(force=True)
+                logger.info("Clicked Step 2: Modal Play as Guest")
                 
-                # Step 2: Modal
-                if await frame.locator("text='Play as Guest'").count() > 0:
-                    await frame.locator("text='Play as Guest'").last.click(force=True)
-                    logger.info("Clicked Step 2: Modal Play as Guest")
-            except Exception as e:
-                pass # Ignore if this frame is cross-origin or restricted
+        except Exception as e:
+            logger.warning(f"Error during login sequence: {e}")
 
         logger.info("Waiting for canvas...")
         await self.page.wait_for_timeout(5000)
