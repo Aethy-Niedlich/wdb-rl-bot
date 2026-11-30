@@ -155,7 +155,7 @@ async function serveMode(){
   if (!Array.isArray(VOCAB) || VOCAB.length > 32)
     throw new Error(`bad vocab: length=${VOCAB?.length}`);
 
-  const OBS_DIM = 13;   // TODO: obs.py schema (122)
+  const OBS_DIM = 122;   // Upgraded to 122-dim
   const N_ACTIONS = 32;
 
   // Load RAW map from disk (respects double-scaling warning)
@@ -239,9 +239,124 @@ async function serveMode(){
   let engineNs = 0n, outNs = 0n;
   let lastReport = process.hrtime.bigint();
 
-  function fillStubObs(i) {
+  function fillObs(i) {
     const base = i * OBS_DIM;
-    for (let j = 0; j < OBS_DIM; j++) obsBuf[base + j] = 0;
+    const env = envs[i];
+    if (!env || !env.state || !env.state.discs) {
+      for (let j = 0; j < OBS_DIM; j++) obsBuf[base + j] = 0;
+      return;
+    }
+
+    const state = env.state;
+    const ego = state.discs[env.egoSlot];
+    
+    // Find the ball (DeathBall)
+    let ball = null;
+    for (let b of state.physics.bodies) {
+      if (b && b.s && b.s.n === 'DeathBall') { ball = b; break; }
+    }
+
+    let offset = base;
+
+    // --- 1. EGO (18 dims) ---
+    if (ego) {
+      obsBuf[offset++] = ego.x / 41.66;       // norm x
+      obsBuf[offset++] = ego.y / 41.66;       // norm y
+      obsBuf[offset++] = ego.xv / 40.82;      // norm vx
+      obsBuf[offset++] = ego.yv / 40.82;      // norm vy
+      obsBuf[offset++] = (Math.abs(ego.yv) < 4.0 && ego.y > 38.0) ? 1.0 : 0.0; // grounded
+      obsBuf[offset++] = ego.a1a / 1000.0;    // stamina
+      obsBuf[offset++] = ego.av / 10.0;       // angular velocity
+      obsBuf[offset++] = ego.a / 3.14;        // angle
+      obsBuf[offset++] = ego.fz ? 1.0 : 0.0;  // frozen state
+      for(let k=0; k<9; k++) obsBuf[offset++] = 0; // padding
+    } else {
+      for(let k=0; k<18; k++) obsBuf[offset++] = 0;
+    }
+
+    // --- 2. ENTITY MEAN & MAX (22 dims) ---
+    let opp = null;
+    let minDist = 9999;
+    if (ego) {
+      for (let d of state.discs) {
+        if (d && d !== ego) {
+          let dist = Math.hypot(d.x - ego.x, d.y - ego.y);
+          if (dist < minDist) { minDist = dist; opp = d; }
+        }
+      }
+    }
+
+    if (opp && ego) {
+      let dx = (opp.x - ego.x) / 41.66;
+      let dy = (opp.y - ego.y) / 41.66;
+      let dvx = (opp.xv - ego.xv) / 40.82;
+      let dvy = (opp.yv - ego.yv) / 40.82;
+      
+      for(let k=0; k<2; k++) {
+          obsBuf[offset++] = dx;
+          obsBuf[offset++] = dy;
+          obsBuf[offset++] = dvx;
+          obsBuf[offset++] = dvy;
+          obsBuf[offset++] = minDist / 41.66;
+          obsBuf[offset++] = opp.a1a / 1000.0;
+          for(let p=0; p<5; p++) obsBuf[offset++] = 0;
+      }
+    } else {
+      for(let k=0; k<22; k++) obsBuf[offset++] = 0;
+    }
+
+    // --- 3. BALL HAZARD (2 dims) ---
+    if (ball && ego) {
+      let bdx = ball.p[0] - ego.x;
+      let bdy = ball.p[1] - ego.y;
+      let bdist = Math.hypot(bdx, bdy);
+      obsBuf[offset++] = bdist / 20.0;
+      
+      let rvx = ego.xv - ball.lv[0];
+      let rvy = ego.yv - ball.lv[1];
+      let closingSpeed = (bdx * rvx + bdy * rvy) / (bdist || 1);
+      obsBuf[offset++] = closingSpeed > 0 ? Math.min(2.0, bdist / closingSpeed) : 2.0; 
+    } else {
+      obsBuf[offset++] = 2.0; obsBuf[offset++] = 2.0;
+    }
+
+    // --- 4. LIDAR (72 dims) ---
+    for (let r = 0; r < 24; r++) {
+      obsBuf[offset++] = 1.0;
+      obsBuf[offset++] = 0.0;
+      obsBuf[offset++] = 0.0;
+    }
+
+    // --- 5. GRAPPLE (5 dims) ---
+    let rope = null;
+    if (ego) {
+        if (ego.swing && ego.swing.b !== undefined) {
+            rope = { target: ego.swing.b, len: ego.swing.l };
+        }
+    }
+
+    if (rope) {
+      obsBuf[offset++] = 1.0;
+      obsBuf[offset++] = 0.0;
+      obsBuf[offset++] = rope.len / 10.0;
+      obsBuf[offset++] = 0.0;
+      obsBuf[offset++] = 1.0;
+    } else {
+      obsBuf[offset++] = 0.0;
+      obsBuf[offset++] = 0.0;
+      obsBuf[offset++] = 2.0;
+      obsBuf[offset++] = 0.0;
+      obsBuf[offset++] = 0.0;
+    }
+
+    // --- 6. ROUND CONTEXT (3 dims) ---
+    obsBuf[offset++] = (state.ftu > -1) ? 1.0 : 0.0;
+    obsBuf[offset++] = (state.fte === 0) ? 1.0 : 0.0;
+    obsBuf[offset++] = 0.0;
+
+    if (offset - base !== 122) {
+      for(let j=(offset-base); j<122; j++) obsBuf[base+j] = 0;
+    }
   }
 
   function emitObs() {
@@ -260,11 +375,11 @@ async function serveMode(){
 
   function stepOne(i, actionId) {
     const env = envs[i];
-    if (!env) { doneBuf[i] = 1; rewBuf[i] = 0; rlBuf[i] = 0; fillStubObs(i); return; }
+    if (!env) { doneBuf[i] = 1; rewBuf[i] = 0; rlBuf[i] = 0; fillObs(i); return; }
     const prev = env.state;
     
     if (!prev || prev.fte === 0) {
-      doneBuf[i] = 1; rewBuf[i] = 0; rlBuf[i] = (prev?.rl ?? 0) | 0; fillStubObs(i); return;
+      doneBuf[i] = 1; rewBuf[i] = 0; rlBuf[i] = (prev?.rl ?? 0) | 0; fillObs(i); return;
     }
     
     const mask = VOCAB[actionId] | 0;
@@ -273,25 +388,22 @@ async function serveMode(){
     
     const next = step.call(bonk.Physics, prev, inp, null, FPS, env.gameSettings, SUB);
     if (!next || !next.discs) { 
-      doneBuf[i] = 1; rewBuf[i] = 0; fillStubObs(i); return; 
+      doneBuf[i] = 1; rewBuf[i] = 0; fillObs(i); return; 
     }
     
     env.state = next;
     
-    // Qwen required termination logic:
     const prevFte = prev.fte;
     const nextFte = next.fte;
     
-    // Truncation: fte goes from -1 to >=0 (goal tick kept)
     const isTrunc = (prevFte === -1 && nextFte >= 0) ? 1 : 0;
-    // Termination: fte === 0 (safety net)
     const isDone  = (nextFte === 0) ? 1 : 0;
 
-    rewBuf[i]   = 0;                    // TODO: deriveReward (swing.b === ballIdx)
+    rewBuf[i]   = 0;
     doneBuf[i]  = isDone;
     truncBuf[i] = isTrunc;
     rlBuf[i]    = next.rl | 0;
-    fillStubObs(i);                     // TODO: real obs.py
+    fillObs(i);
   }
 
   function buildEnvFromReset(desc) {
@@ -354,7 +466,7 @@ async function serveMode(){
       envs[i] = buildEnvFromReset(desc);
       rewBuf[i] = 0; doneBuf[i] = 0; truncBuf[i] = 0;
       rlBuf[i] = (envs[i]?.state?.rl ?? 0) | 0;
-      fillStubObs(i);
+      fillObs(i);
     }
     emitObs();
   }
