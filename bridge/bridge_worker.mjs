@@ -158,7 +158,7 @@ async function serveMode(){
   const OBS_DIM = 122;   // Upgraded to 122-dim
   const N_ACTIONS = 32;
 
-  // Load RAW map from disk (respects double-scaling warning)
+  // Load RAW map from disk
   const RAW_MAP_PATH = path.resolve(process.cwd(), 'WDB_live_map.json');
   let RAW_MAP = null;
   if (fs.existsSync(RAW_MAP_PATH)) {
@@ -250,7 +250,6 @@ async function serveMode(){
     const state = env.state;
     const ego = state.discs[env.egoSlot];
     
-    // Find the ball (DeathBall)
     let ball = null;
     for (let b of state.physics.bodies) {
       if (b && b.s && b.s.n === 'DeathBall') { ball = b; break; }
@@ -260,16 +259,16 @@ async function serveMode(){
 
     // --- 1. EGO (18 dims) ---
     if (ego) {
-      obsBuf[offset++] = ego.x / 41.66;       // norm x
-      obsBuf[offset++] = ego.y / 41.66;       // norm y
-      obsBuf[offset++] = ego.xv / 40.82;      // norm vx
-      obsBuf[offset++] = ego.yv / 40.82;      // norm vy
-      obsBuf[offset++] = (Math.abs(ego.yv) < 4.0 && ego.y > 38.0) ? 1.0 : 0.0; // grounded
-      obsBuf[offset++] = ego.a1a / 1000.0;    // stamina
-      obsBuf[offset++] = ego.av / 10.0;       // angular velocity
-      obsBuf[offset++] = ego.a / 3.14;        // angle
-      obsBuf[offset++] = ego.fz ? 1.0 : 0.0;  // frozen state
-      for(let k=0; k<9; k++) obsBuf[offset++] = 0; // padding
+      obsBuf[offset++] = ego.x / 41.66;
+      obsBuf[offset++] = ego.y / 41.66;
+      obsBuf[offset++] = ego.xv / 40.82;
+      obsBuf[offset++] = ego.yv / 40.82;
+      obsBuf[offset++] = (Math.abs(ego.yv) < 4.0 && ego.y > 38.0) ? 1.0 : 0.0;
+      obsBuf[offset++] = ego.a1a / 1000.0;
+      obsBuf[offset++] = ego.av / 10.0;
+      obsBuf[offset++] = ego.a / 3.14;
+      obsBuf[offset++] = ego.fz ? 1.0 : 0.0;
+      for(let k=0; k<9; k++) obsBuf[offset++] = 0;
     } else {
       for(let k=0; k<18; k++) obsBuf[offset++] = 0;
     }
@@ -382,6 +381,9 @@ async function serveMode(){
       doneBuf[i] = 1; rewBuf[i] = 0; rlBuf[i] = (prev?.rl ?? 0) | 0; fillObs(i); return;
     }
     
+    // Check if ego is dead BEFORE stepping
+    const wasAlive = prev.discs[env.egoSlot] != null;
+
     const mask = VOCAB[actionId] | 0;
     const inp = new Array(prev.discs.length);
     if (env.egoSlot >= 0 && env.egoSlot < inp.length) inp[env.egoSlot] = maskToAct(mask);
@@ -395,11 +397,22 @@ async function serveMode(){
     
     const prevFte = prev.fte;
     const nextFte = next.fte;
+    const isAlive = next.discs[env.egoSlot] != null;
     
     const isTrunc = (prevFte === -1 && nextFte >= 0) ? 1 : 0;
     const isDone  = (nextFte === 0) ? 1 : 0;
 
-    rewBuf[i]   = 0;
+    // --- NEW REWARD LOGIC (D5) ---
+    let reward = 0.0;
+    if (wasAlive && !isAlive) {
+        reward -= 10.0; // Own death
+    }
+    if (isDone && isAlive) {
+        reward += 100.0; // Win (survived to round end)
+    }
+    // -----------------------------
+
+    rewBuf[i]   = reward;
     doneBuf[i]  = isDone;
     truncBuf[i] = isTrunc;
     rlBuf[i]    = next.rl | 0;
