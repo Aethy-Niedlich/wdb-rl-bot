@@ -1,5 +1,4 @@
 import sys
-import time
 import os
 import torch
 import numpy as np
@@ -10,9 +9,8 @@ from src.env.node_env import NodeEnv
 from src.agent.ppo import PPO, RolloutBuffer
 
 def train():
-    print("=== Starting PPO Training (Strict D5 Rewards) ===")
+    print("=== Starting PPO Training (Sandbox D5) ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Using device: {device}")
 
     K = 4
     OBS_DIM = 122
@@ -25,14 +23,11 @@ def train():
     bc_path = "/content/bc_best.pt"
     if Path(bc_path).exists():
         agent.load(bc_path)
-    else:
-        print("WARNING: No BC model found. Training from scratch.")
 
     env = NodeEnv(bridge_dir="/content/wdb-rl-bot/bridge", K=K)
     env.start()
 
     try:
-        # REMOVED ego_slot: 0. Let the bridge find the team 2 player.
         resets = [{"kind": "round_start", "ego_team": 2} for _ in range(K)]
         obs_frame = env.reset(resets)
         current_obs = obs_frame["obs"]
@@ -63,34 +58,32 @@ def train():
 
             timestep += K
             
+            # Fix: Only reset the environments that are actually done
             reset_descs = []
             reset_needed = False
             for i in range(K):
                 if dones[i]:
+                    print(f"Step {timestep} | Env {i} finished! Ep Reward: {episode_rewards[i]:.2f}")
                     reset_descs.append({"kind": "round_start", "ego_team": 2})
                     reset_needed = True
+                    episode_rewards[i] = 0 # Reset ONLY this env's tracker
                 else:
                     reset_descs.append(None)
                     
             if reset_needed:
-                print(f"Step {timestep} | Resetting {sum(dones)} finished envs. Mean Ep Reward: {np.mean(episode_rewards):.2f}")
-                episode_rewards = np.zeros(K)
                 reset_frame = env.reset(reset_descs)
                 for i in range(K):
                     if dones[i]:
                         current_obs[i] = reset_frame["obs"][i]
 
             if timestep % 100 == 0:
-                print(f"Step {timestep}/{MAX_STEPS} | Mean Step Reward: {np.mean(rewards):.2f}")
+                print(f"Step {timestep}/{MAX_STEPS} | Current Step Rewards: {rewards}")
 
             if timestep % UPDATE_TIMESTEP == 0:
                 print(f"Running PPO update at step {timestep}...")
                 agent.update(buffer)
-                
                 os.makedirs("/content/checkpoints", exist_ok=True)
                 agent.save(f"/content/checkpoints/ppo_step_{timestep}.pt")
-
-        print("Training finished.")
 
     except Exception as e:
         print(f"Error during training: {e}")
