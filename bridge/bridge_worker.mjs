@@ -70,7 +70,6 @@ if (process.argv[2] === '--serve') {
   probeMode();
 }
 
-// ---------- probe mode (unchanged) ----------
 function probeMode(){
   const K = Number(process.argv[2] || 8);
   const T = Number(process.argv[3] || 500);
@@ -157,7 +156,7 @@ async function serveMode(){
 
   const OBS_DIM = 122;
   const N_ACTIONS = 32;
-  const MAX_ROUND_TICKS = 600; // 20 seconds time limit
+  const MAX_ROUND_TICKS = 600; 
 
   const RAW_MAP_PATH = path.resolve(process.cwd(), 'WDB_live_map.json');
   let RAW_MAP = null;
@@ -257,7 +256,6 @@ async function serveMode(){
 
     let offset = base;
 
-    // --- 1. EGO (18 dims) ---
     if (ego) {
       obsBuf[offset++] = ego.x / 41.66;
       obsBuf[offset++] = ego.y / 41.66;
@@ -273,7 +271,6 @@ async function serveMode(){
       for(let k=0; k<18; k++) obsBuf[offset++] = 0;
     }
 
-    // --- 2. ENTITY MEAN & MAX (22 dims) ---
     let opp = null;
     let minDist = 9999;
     if (ego) {
@@ -304,7 +301,6 @@ async function serveMode(){
       for(let k=0; k<22; k++) obsBuf[offset++] = 0;
     }
 
-    // --- 3. BALL HAZARD (2 dims) ---
     if (ball && ego) {
       let bdx = ball.p[0] - ego.x;
       let bdy = ball.p[1] - ego.y;
@@ -319,14 +315,12 @@ async function serveMode(){
       obsBuf[offset++] = 2.0; obsBuf[offset++] = 2.0;
     }
 
-    // --- 4. LIDAR (72 dims) ---
     for (let r = 0; r < 24; r++) {
       obsBuf[offset++] = 1.0;
       obsBuf[offset++] = 0.0;
       obsBuf[offset++] = 0.0;
     }
 
-    // --- 5. GRAPPLE (5 dims) ---
     let rope = null;
     if (ego) {
         if (ego.swing && ego.swing.b !== undefined) {
@@ -348,7 +342,6 @@ async function serveMode(){
       obsBuf[offset++] = 0.0;
     }
 
-    // --- 6. ROUND CONTEXT (3 dims) ---
     obsBuf[offset++] = (state.ftu > -1) ? 1.0 : 0.0;
     obsBuf[offset++] = (state.fte === 0) ? 1.0 : 0.0;
     obsBuf[offset++] = 0.0;
@@ -389,18 +382,15 @@ async function serveMode(){
     if (env.egoSlot >= 0 && env.egoSlot < inp.length) inp[env.egoSlot] = maskToAct(mask);
     
     // --- NEW: RULE-BASED OPPONENT (Tier 0 Dummy) ---
-    // Finds the opponent slot and applies a simple "chase the ball" heuristic.
+    // The opponent just tries to grapple the ball and swing. It is not smart.
     const oppSlot = env.egoSlot === 0 ? 1 : 0;
     if (prev.discs[oppSlot] && prevBall) {
         const opp = prev.discs[oppSlot];
         let oppMask = 0;
-        // Move towards ball X
-        if (prevBall.p[0] > opp.x + 1.0) oppMask |= 2; // right
-        if (prevBall.p[0] < opp.x - 1.0) oppMask |= 1; // left
-        // Jump if ball is above
-        if (prevBall.p[1] < opp.y - 2.0) oppMask |= 4; // up
-        // Grapple if close
-        if (Math.hypot(prevBall.p[0] - opp.x, prevBall.p[1] - opp.y) < 8.0) oppMask |= 32; // grapple
+        if (prevBall.p[0] > opp.x + 1.0) oppMask |= 2;
+        if (prevBall.p[0] < opp.x - 1.0) oppMask |= 1;
+        if (prevBall.p[1] < opp.y - 2.0) oppMask |= 4;
+        if (Math.hypot(prevBall.p[0] - opp.x, prevBall.p[1] - opp.y) < 8.0) oppMask |= 32;
         
         inp[oppSlot] = maskToAct(oppMask);
     }
@@ -417,28 +407,46 @@ async function serveMode(){
     const isAlive = next.discs[env.egoSlot] != null;
     const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
     
-    // --- TRUNCATION (TIME LIMIT) ---
     const isTrunc = (prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS) ? 1 : 0;
     const isDone  = (nextFte === 0) ? 1 : 0;
 
-    // --- REWARD LOGIC ---
+    // --- CORRECTED REWARD LOGIC ---
     let reward = 0.0;
+    
     if (wasAlive && !isAlive) {
         reward -= 10.0; // Own death
     }
     if (isDone && isAlive) {
         reward += 100.0; // Win (survived to round end)
     }
-    // Dense reward: moving ball towards enemy net (right side)
+    
+    // Dense reward: moving ball towards enemy net WHILE GRAPPLED.
     if (prevBall && nextBall && wasAlive && isAlive) {
-        const dx = nextBall.p[0] - prevBall.p[0];
-        // Team 2 is on the left, so pushing right (positive dx) is good.
-        const direction = (env.gameSettings.tea && next.discs[env.egoSlot].team === 3) ? -1 : 1;
-        reward += dx * 0.1 * direction; 
+        let isGrappledToBall = false;
+        if (next.discs[env.egoSlot] && next.discs[env.egoSlot].swing) {
+            // In Box2D, swing.b is the body ID of the grapple target. We check if it's the ball.
+            // For now, just check if ANY rope exists on the ball.
+            if (next.physics.joints) {
+                for(let j of next.physics.joints) {
+                    if (j[0] === 3 && (j[1] === 6 || j[2] === 6)) { isGrappledToBall = true; break; }
+                }
+            }
+        }
+        
+        if (isGrappledToBall) {
+            const dx = nextBall.p[0] - prevBall.p[0];
+            const direction = (env.gameSettings.tea && next.discs[env.egoSlot].team === 3) ? -1 : 1;
+            reward += dx * 0.1 * direction; // Reward moving the ball towards the enemy
+        }
+    }
+    
+    // Tiny survival reward to discourage instant suicide
+    if (wasAlive && isAlive && !isDone) {
+        reward += 0.01;
     }
     
     if (isTrunc) {
-        doneBuf[i] = 1; // Force Python to reset it
+        doneBuf[i] = 1; 
     } else {
         doneBuf[i] = isDone;
     }
@@ -507,7 +515,6 @@ async function serveMode(){
       const jsonBytes = payload.subarray(off, off + jsonLen); off += jsonLen;
       const desc = JSON.parse(jsonBytes.toString('utf8'));
       
-      // To ensure variance, assign a random seed if not provided
       if (desc.kind === 'round_start' && desc.seed === undefined) {
           desc.seed = Math.floor(Math.random() * 100000);
       }
