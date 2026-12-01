@@ -155,10 +155,10 @@ async function serveMode(){
   if (!Array.isArray(VOCAB) || VOCAB.length > 32)
     throw new Error(`bad vocab: length=${VOCAB?.length}`);
 
-  const OBS_DIM = 122;   // Upgraded to 122-dim
+  const OBS_DIM = 122;
   const N_ACTIONS = 32;
+  const MAX_ROUND_TICKS = 600; // 20 seconds time limit
 
-  // Load RAW map from disk
   const RAW_MAP_PATH = path.resolve(process.cwd(), 'WDB_live_map.json');
   let RAW_MAP = null;
   if (fs.existsSync(RAW_MAP_PATH)) {
@@ -381,12 +381,29 @@ async function serveMode(){
       doneBuf[i] = 1; rewBuf[i] = 0; rlBuf[i] = (prev?.rl ?? 0) | 0; fillObs(i); return;
     }
     
-    // Check if ego is dead BEFORE stepping
     const wasAlive = prev.discs[env.egoSlot] != null;
+    const prevBall = prev.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
 
     const mask = VOCAB[actionId] | 0;
     const inp = new Array(prev.discs.length);
     if (env.egoSlot >= 0 && env.egoSlot < inp.length) inp[env.egoSlot] = maskToAct(mask);
+    
+    // --- NEW: RULE-BASED OPPONENT (Tier 0 Dummy) ---
+    // Finds the opponent slot and applies a simple "chase the ball" heuristic.
+    const oppSlot = env.egoSlot === 0 ? 1 : 0;
+    if (prev.discs[oppSlot] && prevBall) {
+        const opp = prev.discs[oppSlot];
+        let oppMask = 0;
+        // Move towards ball X
+        if (prevBall.p[0] > opp.x + 1.0) oppMask |= 2; // right
+        if (prevBall.p[0] < opp.x - 1.0) oppMask |= 1; // left
+        // Jump if ball is above
+        if (prevBall.p[1] < opp.y - 2.0) oppMask |= 4; // up
+        // Grapple if close
+        if (Math.hypot(prevBall.p[0] - opp.x, prevBall.p[1] - opp.y) < 8.0) oppMask |= 32; // grapple
+        
+        inp[oppSlot] = maskToAct(oppMask);
+    }
     
     const next = step.call(bonk.Physics, prev, inp, null, FPS, env.gameSettings, SUB);
     if (!next || !next.discs) { 
@@ -398,11 +415,13 @@ async function serveMode(){
     const prevFte = prev.fte;
     const nextFte = next.fte;
     const isAlive = next.discs[env.egoSlot] != null;
+    const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
     
-    const isTrunc = (prevFte === -1 && nextFte >= 0) ? 1 : 0;
+    // --- TRUNCATION (TIME LIMIT) ---
+    const isTrunc = (prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS) ? 1 : 0;
     const isDone  = (nextFte === 0) ? 1 : 0;
 
-    // --- NEW REWARD LOGIC (D5) ---
+    // --- REWARD LOGIC ---
     let reward = 0.0;
     if (wasAlive && !isAlive) {
         reward -= 10.0; // Own death
@@ -410,10 +429,21 @@ async function serveMode(){
     if (isDone && isAlive) {
         reward += 100.0; // Win (survived to round end)
     }
-    // -----------------------------
-
+    // Dense reward: moving ball towards enemy net (right side)
+    if (prevBall && nextBall && wasAlive && isAlive) {
+        const dx = nextBall.p[0] - prevBall.p[0];
+        // Team 2 is on the left, so pushing right (positive dx) is good.
+        const direction = (env.gameSettings.tea && next.discs[env.egoSlot].team === 3) ? -1 : 1;
+        reward += dx * 0.1 * direction; 
+    }
+    
+    if (isTrunc) {
+        doneBuf[i] = 1; // Force Python to reset it
+    } else {
+        doneBuf[i] = isDone;
+    }
+    
     rewBuf[i]   = reward;
-    doneBuf[i]  = isDone;
     truncBuf[i] = isTrunc;
     rlBuf[i]    = next.rl | 0;
     fillObs(i);
@@ -476,6 +506,12 @@ async function serveMode(){
       const jsonLen = payload.readUInt32LE(off); off += 4;
       const jsonBytes = payload.subarray(off, off + jsonLen); off += jsonLen;
       const desc = JSON.parse(jsonBytes.toString('utf8'));
+      
+      // To ensure variance, assign a random seed if not provided
+      if (desc.kind === 'round_start' && desc.seed === undefined) {
+          desc.seed = Math.floor(Math.random() * 100000);
+      }
+      
       envs[i] = buildEnvFromReset(desc);
       rewBuf[i] = 0; doneBuf[i] = 0; truncBuf[i] = 0;
       rlBuf[i] = (envs[i]?.state?.rl ?? 0) | 0;
