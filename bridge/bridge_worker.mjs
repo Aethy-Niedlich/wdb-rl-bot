@@ -90,7 +90,7 @@ async function serveMode(){
 
   const OBS_DIM = 122;
   const N_ACTIONS = 32;
-  const MAX_ROUND_TICKS = 1200; // Increased to 40 seconds
+  const MAX_ROUND_TICKS = 900; // 30 seconds
 
   const RAW_MAP_PATH = path.resolve(process.cwd(), 'WDB_live_map.json');
   let RAW_MAP = null;
@@ -314,30 +314,28 @@ async function serveMode(){
     const inp = new Array(prev.discs.length);
     if (env.egoSlot >= 0 && env.egoSlot < inp.length) inp[env.egoSlot] = maskToAct(mask);
     
-    // Tier 0 Dummy Opponent (chases and grapples, tries to swing towards bot)
+    // Tier 0 Dummy Opponent (actively tries to kill the bot)
     const oppSlot = env.egoSlot === 0 ? 1 : 0;
     if (prev.discs[oppSlot] && prev.physics.bodies) {
         const opp = prev.discs[oppSlot];
         const b = prev.physics.bodies.find(x => x && x.s && x.s.n === 'DeathBall');
         const ego = prev.discs[env.egoSlot];
+        
         if (b) {
             let oppMask = 0;
-            if (b.p[0] > opp.x + 1.0) oppMask |= 2; // right
-            if (b.p[0] < opp.x - 1.0) oppMask |= 1; // left
-            if (b.p[1] < opp.y - 2.0) oppMask |= 4; // up
-            
-            // If close enough to grapple the ball, grapple!
             const distToBall = Math.hypot(b.p[0] - opp.x, b.p[1] - opp.y);
-            if (distToBall < 10.0) oppMask |= 32;
             
-            // If we have the ball grappled, and we are swinging it towards the bot, let go.
+            // If we have the ball grappled, try to swing it at the ego player
             if (opp.swing && opp.swing.b === b.id && ego) {
-                const ballVx = b.lv[0];
-                const dirToEgo = ego.x - b.p[0];
-                // If ball is moving towards ego, release grapple to throw it
-                if ((dirToEgo > 0 && ballVx > 2.0) || (dirToEgo < 0 && ballVx < -2.0)) {
-                    oppMask &= ~32; // Release grapple
-                }
+                if (ego.x > opp.x) oppMask |= 2; else oppMask |= 1; // Move towards ego X
+                if (b.p[1] < opp.y - 2.0) oppMask |= 4; // Jump for height
+                if (distToBall > 10.0) oppMask &= ~32; // Release if too far
+            } else {
+                // Chase the ball
+                if (b.p[0] > opp.x + 1.0) oppMask |= 2;
+                if (b.p[0] < opp.x - 1.0) oppMask |= 1;
+                if (b.p[1] < opp.y - 2.0) oppMask |= 4;
+                if (distToBall < 10.0) oppMask |= 32; // Grapple
             }
             inp[oppSlot] = maskToAct(oppMask);
         }
@@ -405,7 +403,9 @@ async function serveMode(){
 
       if (roundStartCache.has(cacheKey)) {
         const cached = roundStartCache.get(cacheKey);
-        const egoSlot = desc.ego_slot ?? 0; // Force ego slot 0
+        // FIX: Find the correct egoSlot by team, or just the first valid player
+        let egoSlot = cached.discs.findIndex(d => d !== null && d.team === desc.ego_team);
+        if (egoSlot === -1) egoSlot = cached.discs.findIndex(d => d !== null);
         return { state: cached, egoSlot, gameSettings: cached.gameSettings };
       }
 
@@ -422,7 +422,13 @@ async function serveMode(){
       s.gameSettings = settings; 
       roundStartCache.set(cacheKey, s);
       
-      const egoSlot = desc.ego_slot ?? 0; // Force ego slot 0
+      // FIX: Find the correct egoSlot by team, or just the first valid player
+      let egoSlot = s.discs.findIndex(d => d !== null && d.team === desc.ego_team);
+      if (egoSlot === -1) egoSlot = s.discs.findIndex(d => d !== null);
+      
+      // Debug print to stderr to see what slot was found
+      process.stderr.write(`Reset: found egoSlot ${egoSlot} for team ${desc.ego_team}\n`);
+      
       return { state: s, egoSlot, gameSettings: settings };
     }
 
