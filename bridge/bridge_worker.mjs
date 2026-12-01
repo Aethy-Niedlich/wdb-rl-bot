@@ -326,18 +326,16 @@ async function serveMode(){
             const hasBall = (opp.swing && opp.swing.b === b.id);
             
             if (hasBall && ego) {
-                // If we have the ball, sprint directly at the bot to kill it!
-                if (ego.x > opp.x + 0.5) oppMask |= 2; // right
-                if (ego.x < opp.x - 0.5) oppMask |= 1; // left
-                if (ego.y < opp.y - 1.0) oppMask |= 4; // up
-                oppMask |= 32; // Keep grappling
+                if (ego.x > opp.x + 0.5) oppMask |= 2;
+                if (ego.x < opp.x - 0.5) oppMask |= 1;
+                if (ego.y < opp.y - 1.0) oppMask |= 4;
+                oppMask |= 32;
             } else {
-                // Chase the ball
                 if (b.p[0] > opp.x + 1.0) oppMask |= 2;
                 if (b.p[0] < opp.x - 1.0) oppMask |= 1;
                 if (b.p[1] < opp.y - 2.0) oppMask |= 4;
                 const distToBall = Math.hypot(b.p[0] - opp.x, b.p[1] - opp.y);
-                if (distToBall < 10.0) oppMask |= 32; // Grapple
+                if (distToBall < 10.0) oppMask |= 32;
             }
             inp[oppSlot] = maskToAct(oppMask);
         }
@@ -353,28 +351,20 @@ async function serveMode(){
     const prevFte = prev.fte;
     const nextFte = next.fte;
     const isAlive = next.discs[env.egoSlot] != null;
-    const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
     
     const isTrunc = (prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS) ? 1 : 0;
     const isDone  = (nextFte === 0) ? 1 : 0;
 
-    // --- STRICT D5 REWARD LOGIC ---
+    // --- SANDBOX REWARD LOGIC (Survival + D5) ---
     let reward = 0.0;
+    if (wasAlive && isAlive && !isDone) {
+        reward += 0.01; // Survival bonus
+    }
     if (wasAlive && !isAlive) {
         reward -= 10.0; // Own death
-        process.stderr.write(`Env ${i} DIED! reward: -10\n`);
     }
     if (isDone && isAlive) {
         reward += 100.0; // Win
-        process.stderr.write(`Env ${i} WON! reward: +100\n`);
-    }
-    
-    // Debug Print: Log positions every 50 ticks
-    if (next.rl % 50 === 0 && env.egoSlot >= 0) {
-        const ego = next.discs[env.egoSlot];
-        if (ego && nextBall) {
-            process.stderr.write(`Tick ${next.rl} | Bot:(${ego.x.toFixed(1)},${ego.y.toFixed(1)}) Ball:(${nextBall.p[0].toFixed(1)},${nextBall.p[1].toFixed(1)})\n`);
-        }
     }
     
     if (isTrunc) {
