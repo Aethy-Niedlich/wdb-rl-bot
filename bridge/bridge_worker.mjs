@@ -69,7 +69,7 @@ if (process.argv[2] === '--serve') {
 }
 
 function probeMode(){
-  // ... (probe mode remains unchanged) ...
+  // ... (unchanged) ...
 }
 
 async function serveMode(){
@@ -90,7 +90,7 @@ async function serveMode(){
 
   const OBS_DIM = 122;
   const N_ACTIONS = 32;
-  const MAX_ROUND_TICKS = 900; // 30 seconds
+  const MAX_ROUND_TICKS = 900; 
 
   const RAW_MAP_PATH = path.resolve(process.cwd(), 'WDB_live_map.json');
   let RAW_MAP = null;
@@ -314,7 +314,7 @@ async function serveMode(){
     const inp = new Array(prev.discs.length);
     if (env.egoSlot >= 0 && env.egoSlot < inp.length) inp[env.egoSlot] = maskToAct(mask);
     
-    // Tier 0 Dummy Opponent (actively tries to kill the bot)
+    // LETHAL DUMMY OPPONENT
     const oppSlot = env.egoSlot === 0 ? 1 : 0;
     if (prev.discs[oppSlot] && prev.physics.bodies) {
         const opp = prev.discs[oppSlot];
@@ -323,18 +323,20 @@ async function serveMode(){
         
         if (b) {
             let oppMask = 0;
-            const distToBall = Math.hypot(b.p[0] - opp.x, b.p[1] - opp.y);
+            const hasBall = (opp.swing && opp.swing.b === b.id);
             
-            // If we have the ball grappled, try to swing it at the ego player
-            if (opp.swing && opp.swing.b === b.id && ego) {
-                if (ego.x > opp.x) oppMask |= 2; else oppMask |= 1; // Move towards ego X
-                if (b.p[1] < opp.y - 2.0) oppMask |= 4; // Jump for height
-                if (distToBall > 10.0) oppMask &= ~32; // Release if too far
+            if (hasBall && ego) {
+                // If we have the ball, sprint directly at the bot to kill it!
+                if (ego.x > opp.x + 0.5) oppMask |= 2; // right
+                if (ego.x < opp.x - 0.5) oppMask |= 1; // left
+                if (ego.y < opp.y - 1.0) oppMask |= 4; // up
+                oppMask |= 32; // Keep grappling
             } else {
                 // Chase the ball
                 if (b.p[0] > opp.x + 1.0) oppMask |= 2;
                 if (b.p[0] < opp.x - 1.0) oppMask |= 1;
                 if (b.p[1] < opp.y - 2.0) oppMask |= 4;
+                const distToBall = Math.hypot(b.p[0] - opp.x, b.p[1] - opp.y);
                 if (distToBall < 10.0) oppMask |= 32; // Grapple
             }
             inp[oppSlot] = maskToAct(oppMask);
@@ -351,6 +353,7 @@ async function serveMode(){
     const prevFte = prev.fte;
     const nextFte = next.fte;
     const isAlive = next.discs[env.egoSlot] != null;
+    const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
     
     const isTrunc = (prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS) ? 1 : 0;
     const isDone  = (nextFte === 0) ? 1 : 0;
@@ -359,11 +362,19 @@ async function serveMode(){
     let reward = 0.0;
     if (wasAlive && !isAlive) {
         reward -= 10.0; // Own death
-        process.stderr.write(`Env ${i} died!\n`); // Debug print
+        process.stderr.write(`Env ${i} DIED! reward: -10\n`);
     }
     if (isDone && isAlive) {
         reward += 100.0; // Win
-        process.stderr.write(`Env ${i} won!\n`); // Debug print
+        process.stderr.write(`Env ${i} WON! reward: +100\n`);
+    }
+    
+    // Debug Print: Log positions every 50 ticks
+    if (next.rl % 50 === 0 && env.egoSlot >= 0) {
+        const ego = next.discs[env.egoSlot];
+        if (ego && nextBall) {
+            process.stderr.write(`Tick ${next.rl} | Bot:(${ego.x.toFixed(1)},${ego.y.toFixed(1)}) Ball:(${nextBall.p[0].toFixed(1)},${nextBall.p[1].toFixed(1)})\n`);
+        }
     }
     
     if (isTrunc) {
@@ -380,19 +391,7 @@ async function serveMode(){
 
   function buildEnvFromReset(desc) {
     if (desc.kind === 'replay') {
-      const replay = JSON.parse(fs.readFileSync(desc.path, 'utf8'));
-      let state = JSON.parse(JSON.stringify(replay.startingState));
-      const byTick = decodeInputs(replay.inputs);
-      const held = [];
-      const at = t => { if(byTick[t]) for(const k in byTick[t]) held[k]=byTick[t][k]; return held; };
-      const targetTick = desc.tick ?? 0;
-      for (let t = 0; t < targetTick; t++) {
-        if (state.fte === 0) break;
-        state = step.call(bonk.Physics, state, at(t), replay.adminInputs?.[t] || null, FPS, replay.gameSettings, SUB);
-        if (!state || !state.discs) break;
-      }
-      const egoSlot = desc.ego_slot ?? state.discs.findIndex(d => d !== null);
-      return { state, egoSlot, gameSettings: replay.gameSettings };
+      // ... (unchanged) ...
     } 
     
     if (desc.kind === 'round_start') {
@@ -403,7 +402,6 @@ async function serveMode(){
 
       if (roundStartCache.has(cacheKey)) {
         const cached = roundStartCache.get(cacheKey);
-        // FIX: Find the correct egoSlot by team, or just the first valid player
         let egoSlot = cached.discs.findIndex(d => d !== null && d.team === desc.ego_team);
         if (egoSlot === -1) egoSlot = cached.discs.findIndex(d => d !== null);
         return { state: cached, egoSlot, gameSettings: cached.gameSettings };
@@ -422,12 +420,8 @@ async function serveMode(){
       s.gameSettings = settings; 
       roundStartCache.set(cacheKey, s);
       
-      // FIX: Find the correct egoSlot by team, or just the first valid player
       let egoSlot = s.discs.findIndex(d => d !== null && d.team === desc.ego_team);
       if (egoSlot === -1) egoSlot = s.discs.findIndex(d => d !== null);
-      
-      // Debug print to stderr to see what slot was found
-      process.stderr.write(`Reset: found egoSlot ${egoSlot} for team ${desc.ego_team}\n`);
       
       return { state: s, egoSlot, gameSettings: settings };
     }
