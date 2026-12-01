@@ -32,8 +32,8 @@ def train():
     env.start()
 
     try:
-        # FIX: explicitly set ego_team=2 so the bot controls a real disc!
-        resets = [{"kind": "round_start", "ego_team": 2} for _ in range(K)]
+        # FIX: explicitly set ego_slot=0 to guarantee the bot controls the first disc
+        resets = [{"kind": "round_start", "ego_slot": 0} for _ in range(K)]
         obs_frame = env.reset(resets)
         current_obs = obs_frame["obs"]
 
@@ -68,7 +68,7 @@ def train():
             reset_needed = False
             for i in range(K):
                 if dones[i]:
-                    reset_descs.append({"kind": "round_start", "ego_team": 2})
+                    reset_descs.append({"kind": "round_start", "ego_slot": 0})
                     reset_needed = True
                 else:
                     reset_descs.append(None)
