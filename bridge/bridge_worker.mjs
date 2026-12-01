@@ -308,7 +308,7 @@ async function serveMode(){
       doneBuf[i] = 1; rewBuf[i] = 0; rlBuf[i] = (prev?.rl ?? 0) | 0; fillObs(i); return;
     }
     
-    const wasAlive = prev.discs[env.egoSlot] != null;
+    const prevAlive = prev.discs[env.egoSlot] != null;
 
     const mask = VOCAB[actionId] | 0;
     const inp = new Array(prev.discs.length);
@@ -350,31 +350,39 @@ async function serveMode(){
     
     const prevFte = prev.fte;
     const nextFte = next.fte;
-    const isAlive = next.discs[env.egoSlot] != null;
+    const nextAlive = next.discs[env.egoSlot] != null;
     
-    const isTrunc = (prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS) ? 1 : 0;
-    const isDone  = (nextFte === 0) ? 1 : 0;
-
-    // --- SANDBOX REWARD LOGIC (Survival + D5) ---
+    // --- FIXED REWARD & DONE LOGIC ---
     let reward = 0.0;
-    if (wasAlive && isAlive && !isDone) {
-        reward += 0.01; // Survival bonus
-    }
-    if (wasAlive && !isAlive) {
-        reward -= 10.0; // Own death
-    }
-    if (isDone && isAlive) {
-        reward += 100.0; // Win
+    let isTrunc = 0;
+    let isDone = 0;
+
+    // 1. Survival bonus
+    if (prevAlive && nextAlive) {
+        reward += 0.01;
     }
     
-    if (isTrunc) {
-        doneBuf[i] = 1; 
-    } else {
-        doneBuf[i] = isDone;
+    // 2. Death penalty & immediate termination
+    if (prevAlive && !nextAlive) {
+        reward -= 10.0;
+        isDone = 1;
     }
     
-    rewBuf[i]   = reward;
+    // 3. Win bonus & termination
+    if (nextFte === 0 && nextAlive) {
+        reward += 100.0;
+        isDone = 1;
+    }
+    
+    // 4. Truncation (timeout)
+    if ((prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS)) {
+        isTrunc = 1;
+        isDone = 1;
+    }
+    
+    doneBuf[i] = isDone;
     truncBuf[i] = isTrunc;
+    rewBuf[i]   = reward;
     rlBuf[i]    = next.rl | 0;
     fillObs(i);
   }
