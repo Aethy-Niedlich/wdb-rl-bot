@@ -90,7 +90,7 @@ async function serveMode(){
 
   const OBS_DIM = 122;
   const N_ACTIONS = 32;
-  const MAX_ROUND_TICKS = 3000; // Increased to 100 seconds
+  const MAX_ROUND_TICKS = 3000; 
 
   const RAW_MAP_PATH = path.resolve(process.cwd(), 'WDB_live_map.json');
   let RAW_MAP = null;
@@ -314,19 +314,19 @@ async function serveMode(){
     const inp = new Array(prev.discs.length);
     if (env.egoSlot >= 0 && env.egoSlot < inp.length) inp[env.egoSlot] = maskToAct(mask);
     
-    // SOFTER DUMMY OPPONENT
+    // SOFTER DUMMY OPPONENT (Stands completely still if it has the ball)
     const oppSlot = env.egoSlot === 0 ? 1 : 0;
     if (prev.discs[oppSlot] && prev.physics.bodies) {
         const opp = prev.discs[oppSlot];
         const b = prev.physics.bodies.find(x => x && x.s && x.s.n === 'DeathBall');
-        const ego = prev.discs[env.egoSlot];
         
         if (b) {
             let oppMask = 0;
             const hasBall = (opp.swing && opp.swing.b === b.id);
             
-            if (hasBall && ego) {
-                oppMask |= 32; // Just hold the ball as a hazard
+            if (hasBall) {
+                // Just hold the ball. Do not move.
+                oppMask |= 32; 
             } else {
                 if (b.p[0] > opp.x + 1.0) oppMask |= 2;
                 if (b.p[0] < opp.x - 1.0) oppMask |= 1;
@@ -350,7 +350,7 @@ async function serveMode(){
     const nextAlive = next.discs[env.egoSlot] != null;
     const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
     
-    // --- ATTACK PHASE REWARD LOGIC ---
+    // --- AGGRESSIVE REWARD LOGIC ---
     let reward = 0.0;
     let isTrunc = 0;
     let isDone = 0;
@@ -374,7 +374,7 @@ async function serveMode(){
         process.stderr.write(`Env ${i} WON at tick ${next.rl}! Bonus: +100.0\n`);
     }
     
-    // 4. Attack Reward (Swinging the ball towards the enemy net)
+    // 4. HUGE Attack Reward
     if (nextAlive && nextBall) {
         const ego = next.discs[env.egoSlot];
         const isGrappled = ego.swing && ego.swing.b === nextBall.id;
@@ -382,12 +382,11 @@ async function serveMode(){
         if (isGrappled) {
             const ballVx = nextBall.lv[0];
             const team = next.discs[env.egoSlot].team;
-            // Team 2 is on the left, pushing right (positive vx) is good.
             const direction = (team === 2) ? 1 : -1;
             
-            // If swinging the ball towards the enemy net at a decent speed, reward it!
+            // If swinging the ball towards the enemy net at a decent speed, HUGE reward!
             if (ballVx * direction > 1.5) {
-                reward += 0.05;
+                reward += 1.0; // Bumped from 0.05 to 1.0
             }
         }
     }
@@ -407,7 +406,19 @@ async function serveMode(){
 
   function buildEnvFromReset(desc) {
     if (desc.kind === 'replay') {
-      // ... (unchanged) ...
+      const replay = JSON.parse(fs.readFileSync(desc.path, 'utf8'));
+      let state = JSON.parse(JSON.stringify(replay.startingState));
+      const byTick = decodeInputs(replay.inputs);
+      const held = [];
+      const at = t => { if(byTick[t]) for(const k in byTick[t]) held[k]=byTick[t][k]; return held; };
+      const targetTick = desc.tick ?? 0;
+      for (let t = 0; t < targetTick; t++) {
+        if (state.fte === 0) break;
+        state = step.call(bonk.Physics, state, at(t), replay.adminInputs?.[t] || null, FPS, replay.gameSettings, SUB);
+        if (!state || !state.discs) break;
+      }
+      const egoSlot = desc.ego_slot ?? state.discs.findIndex(d => d !== null);
+      return { state, egoSlot, gameSettings: replay.gameSettings };
     } 
     
     if (desc.kind === 'round_start') {
