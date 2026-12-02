@@ -349,31 +349,30 @@ async function serveMode(){
     const nextAlive = next.discs[env.egoSlot] != null;
     const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
     
-    // --- PURE ATTACK REWARD LOGIC ---
+    // --- SAFE ATTACK REWARD LOGIC ---
     let reward = 0.0;
     let isTrunc = 0;
     let isDone = 0;
 
-    // 1. NO SURVIVAL BONUS (Removed)
-    
-    // 2. Death penalty
+    // 1. Death penalty
     if (prevAlive && !nextAlive) {
         reward -= 10.0;
         isDone = 1;
         process.stderr.write(`Env ${i} DIED at tick ${next.rl}! Penalty: -10.0\n`);
     }
     
-    // 3. Win bonus
+    // 2. Win bonus
     if (nextFte === 0 && nextAlive) {
         reward += 100.0;
         isDone = 1;
         process.stderr.write(`Env ${i} WON at tick ${next.rl}! Bonus: +100.0\n`);
     }
     
-    // 4. Swing Attack Reward
+    // 3. Swing Attack Reward & Proximity Penalty
     if (nextAlive && nextBall) {
         const ego = next.discs[env.egoSlot];
         const isGrappled = ego.swing && ego.swing.b === nextBall.id;
+        const distToBall = Math.hypot(nextBall.p[0] - ego.x, nextBall.p[1] - ego.y);
         
         if (isGrappled) {
             const ballVx = nextBall.lv[0];
@@ -383,11 +382,14 @@ async function serveMode(){
             if (ballVx * direction > 1.5) {
                 reward += 5.0; 
             }
+        } else if (distToBall < 5.0) {
+            // Tiny penalty for being too close without grappling
+            reward -= 0.05;
         }
     }
 
-    // 5. Truncation
-    if ((prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS)) {
+    // 5. Truncation (Only if the round didn't end via death)
+    if (!isDone && ((prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS))) {
         isTrunc = 1;
         isDone = 1;
     }
