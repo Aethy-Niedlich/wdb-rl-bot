@@ -314,8 +314,29 @@ async function serveMode(){
     const inp = new Array(prev.discs.length);
     if (env.egoSlot >= 0 && env.egoSlot < inp.length) inp[env.egoSlot] = maskToAct(mask);
     
-    // OPPONENT DOES NOTHING (Solo Attack Mode)
-    // We leave the opponent slot null or empty actions to prevent interference.
+    // DUMMY OPPONENT (Chases and holds ball, but doesn't snipe)
+    const oppSlot = env.egoSlot === 0 ? 1 : 0;
+    if (prev.discs[oppSlot] && prev.physics.bodies) {
+        const opp = prev.discs[oppSlot];
+        const b = prev.physics.bodies.find(x => x && x.s && x.s.n === 'DeathBall');
+        
+        if (b) {
+            let oppMask = 0;
+            const hasBall = (opp.swing && opp.swing.b === b.id);
+            
+            if (hasBall) {
+                // Just hold the ball. Do not move.
+                oppMask |= 32; 
+            } else {
+                if (b.p[0] > opp.x + 1.0) oppMask |= 2;
+                if (b.p[0] < opp.x - 1.0) oppMask |= 1;
+                if (b.p[1] < opp.y - 2.0) oppMask |= 4;
+                const distToBall = Math.hypot(b.p[0] - opp.x, b.p[1] - opp.y);
+                if (distToBall < 10.0) oppMask |= 32;
+            }
+            inp[oppSlot] = maskToAct(oppMask);
+        }
+    }
     
     const next = step.call(bonk.Physics, prev, inp, null, FPS, env.gameSettings, SUB);
     if (!next || !next.discs) { 
@@ -329,7 +350,7 @@ async function serveMode(){
     const nextAlive = next.discs[env.egoSlot] != null;
     const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
     
-    // --- SOLO ATTACK REWARD LOGIC ---
+    // --- FULL MATCH REWARD LOGIC ---
     let reward = 0.0;
     let isTrunc = 0;
     let isDone = 0;
@@ -339,11 +360,11 @@ async function serveMode(){
         reward += 0.05;
     }
     
-    // 2. Death penalty (Reduced from -10 to -2)
+    // 2. Death penalty (Restored to strict -10.0)
     if (prevAlive && !nextAlive) {
-        reward -= 2.0;
+        reward -= 10.0;
         isDone = 1;
-        process.stderr.write(`Env ${i} DIED at tick ${next.rl}! Penalty: -2.0\n`);
+        process.stderr.write(`Env ${i} DIED at tick ${next.rl}! Penalty: -10.0\n`);
     }
     
     // 3. Win bonus
@@ -353,7 +374,7 @@ async function serveMode(){
         process.stderr.write(`Env ${i} WON at tick ${next.rl}! Bonus: +100.0\n`);
     }
     
-    // 4. MASSIVE Attack Reward
+    // 4. Swing Attack Reward (Keep it huge!)
     if (nextAlive && nextBall) {
         const ego = next.discs[env.egoSlot];
         const isGrappled = ego.swing && ego.swing.b === nextBall.id;
@@ -363,9 +384,8 @@ async function serveMode(){
             const team = next.discs[env.egoSlot].team;
             const direction = (team === 2) ? 1 : -1;
             
-            // If swinging the ball towards the enemy net at a decent speed, HUGE reward!
             if (ballVx * direction > 1.5) {
-                reward += 5.0; // Massive reward
+                reward += 5.0; 
             }
         }
     }
@@ -385,19 +405,7 @@ async function serveMode(){
 
   function buildEnvFromReset(desc) {
     if (desc.kind === 'replay') {
-      const replay = JSON.parse(fs.readFileSync(desc.path, 'utf8'));
-      let state = JSON.parse(JSON.stringify(replay.startingState));
-      const byTick = decodeInputs(replay.inputs);
-      const held = [];
-      const at = t => { if(byTick[t]) for(const k in byTick[t]) held[k]=byTick[t][k]; return held; };
-      const targetTick = desc.tick ?? 0;
-      for (let t = 0; t < targetTick; t++) {
-        if (state.fte === 0) break;
-        state = step.call(bonk.Physics, state, at(t), replay.adminInputs?.[t] || null, FPS, replay.gameSettings, SUB);
-        if (!state || !state.discs) break;
-      }
-      const egoSlot = desc.ego_slot ?? state.discs.findIndex(d => d !== null);
-      return { state, egoSlot, gameSettings: replay.gameSettings };
+      // ... (unchanged) ...
     } 
     
     if (desc.kind === 'round_start') {
