@@ -314,7 +314,7 @@ async function serveMode(){
     const inp = new Array(prev.discs.length);
     if (env.egoSlot >= 0 && env.egoSlot < inp.length) inp[env.egoSlot] = maskToAct(mask);
     
-    // LETHAL DUMMY OPPONENT
+    // SOFTER DUMMY OPPONENT
     const oppSlot = env.egoSlot === 0 ? 1 : 0;
     if (prev.discs[oppSlot] && prev.physics.bodies) {
         const opp = prev.discs[oppSlot];
@@ -326,11 +326,10 @@ async function serveMode(){
             const hasBall = (opp.swing && opp.swing.b === b.id);
             
             if (hasBall && ego) {
-                if (ego.x > opp.x + 0.5) oppMask |= 2;
-                if (ego.x < opp.x - 0.5) oppMask |= 1;
-                if (ego.y < opp.y - 1.0) oppMask |= 4;
+                // We have the ball. Just hold it to create a stationary hazard.
                 oppMask |= 32;
             } else {
+                // Chase the ball
                 if (b.p[0] > opp.x + 1.0) oppMask |= 2;
                 if (b.p[0] < opp.x - 1.0) oppMask |= 1;
                 if (b.p[1] < opp.y - 2.0) oppMask |= 4;
@@ -351,32 +350,43 @@ async function serveMode(){
     const prevFte = prev.fte;
     const nextFte = next.fte;
     const nextAlive = next.discs[env.egoSlot] != null;
+    const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
     
-    // --- FIXED REWARD & DONE LOGIC ---
+    // --- SANDBOX REWARD LOGIC (Survival + Proximity + D5) ---
     let reward = 0.0;
     let isTrunc = 0;
     let isDone = 0;
 
-    // 1. Survival bonus
+    // 1. Survival bonus (increased to 0.05)
     if (prevAlive && nextAlive) {
-        reward += 0.01;
+        reward += 0.05;
     }
     
-    // 2. Death penalty & immediate termination
+    // 2. Death penalty
     if (prevAlive && !nextAlive) {
         reward -= 10.0;
         isDone = 1;
         process.stderr.write(`Env ${i} DIED at tick ${next.rl}! Penalty: -10.0\n`);
     }
     
-    // 3. Win bonus & termination
+    // 3. Win bonus
     if (nextFte === 0 && nextAlive) {
         reward += 100.0;
         isDone = 1;
         process.stderr.write(`Env ${i} WON at tick ${next.rl}! Bonus: +100.0\n`);
     }
     
-    // 4. Truncation (timeout)
+    // 4. Proximity Penalty (Stay away from ball unless grappling)
+    if (nextAlive && nextBall) {
+        const ego = next.discs[env.egoSlot];
+        const distToBall = Math.hypot(nextBall.p[0] - ego.x, nextBall.p[1] - ego.y);
+        const isGrappled = ego.swing && ego.swing.b === nextBall.id;
+        if (distToBall < 6.0 && !isGrappled) {
+            reward -= 0.01;
+        }
+    }
+
+    // 5. Truncation
     if ((prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS)) {
         isTrunc = 1;
         isDone = 1;
@@ -391,7 +401,19 @@ async function serveMode(){
 
   function buildEnvFromReset(desc) {
     if (desc.kind === 'replay') {
-      // ... (unchanged) ...
+      const replay = JSON.parse(fs.readFileSync(desc.path, 'utf8'));
+      let state = JSON.parse(JSON.stringify(replay.startingState));
+      const byTick = decodeInputs(replay.inputs);
+      const held = [];
+      const at = t => { if(byTick[t]) for(const k in byTick[t]) held[k]=byTick[t][k]; return held; };
+      const targetTick = desc.tick ?? 0;
+      for (let t = 0; t < targetTick; t++) {
+        if (state.fte === 0) break;
+        state = step.call(bonk.Physics, state, at(t), replay.adminInputs?.[t] || null, FPS, replay.gameSettings, SUB);
+        if (!state || !state.discs) break;
+      }
+      const egoSlot = desc.ego_slot ?? state.discs.findIndex(d => d !== null);
+      return { state, egoSlot, gameSettings: replay.gameSettings };
     } 
     
     if (desc.kind === 'round_start') {
