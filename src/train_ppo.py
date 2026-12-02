@@ -9,7 +9,7 @@ from src.env.node_env import NodeEnv
 from src.agent.ppo import PPO, RolloutBuffer
 
 def train():
-    print("=== Starting PPO Training (Full Match Phase) ===")
+    print("=== Starting PPO Training (Pure Attack Phase) ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     K = 4
@@ -20,11 +20,11 @@ def train():
 
     agent = PPO(state_dim=OBS_DIM, action_dim=N_ACTIONS, lr=3e-4, device=device)
     
-    # Load the aggressive attack checkpoint
-    checkpoint_path = "/content/checkpoints/ppo_solo_49664.pt"
+    # Load the latest checkpoint
+    checkpoint_path = "/content/checkpoints/ppo_full_49664.pt"
     if Path(checkpoint_path).exists():
         agent.load(checkpoint_path)
-        print("Loaded solo attack checkpoint! Proceeding to full match phase.")
+        print("Loaded full match checkpoint! Proceeding to pure attack phase.")
     else:
         print("WARNING: Checkpoint not found. Starting from scratch.")
 
@@ -41,6 +41,12 @@ def train():
         episode_rewards = np.zeros(K)
         all_ep_rewards = []
         
+        # --- TRACKING METRICS ---
+        wins = 0
+        deaths = 0
+        timeouts = 0
+        episodes_finished = 0
+        
         while timestep < MAX_STEPS:
             actions = []
             for i in range(K):
@@ -54,6 +60,7 @@ def train():
             step_frame = env.step(actions)
             rewards = step_frame["reward"]
             dones = step_frame["done"]
+            truncated = step_frame["truncated"]
             current_obs = step_frame["obs"]
 
             for i in range(K):
@@ -69,13 +76,25 @@ def train():
                 if dones[i]:
                     reset_descs.append({"kind": "round_start", "ego_team": 2})
                     reset_needed = True
+                    episodes_finished += 1
+                    
+                    # Classify the episode
+                    if rewards[i] >= 90.0:  # Win bonus
+                        wins += 1
+                        outcome = "WIN"
+                    elif truncated[i] == 1:
+                        timeouts += 1
+                        outcome = "TIMEOUT"
+                    else:
+                        deaths += 1
+                        outcome = "DEATH"
                     
                     all_ep_rewards.append(episode_rewards[i])
                     if len(all_ep_rewards) > 100:
                         all_ep_rewards.pop(0)
                         
                     avg_reward = np.mean(all_ep_rewards) if all_ep_rewards else 0.0
-                    print(f"Step {timestep} | Env {i} finished. Ep Reward: {episode_rewards[i]:.2f} | Avg (last 100): {avg_reward:.2f}")
+                    print(f"Step {timestep} | Env {i} {outcome}. Ep Reward: {episode_rewards[i]:.2f} | Avg: {avg_reward:.2f}")
                     
                     episode_rewards[i] = 0 
                 else:
@@ -87,15 +106,25 @@ def train():
                     if dones[i]:
                         current_obs[i] = reset_frame["obs"][i]
 
-            if timestep % 1000 == 0:
-                print(f"--- Step {timestep}/{MAX_STEPS} | Current Step Rewards: {rewards} ---")
+            # --- PRINT SUMMARY ---
+            if timestep % 5000 == 0:
+                print("\n" + "="*40)
+                print(f"SUMMARY AT STEP {timestep}")
+                print(f"Episodes Finished: {episodes_finished}")
+                print(f"Wins:   {wins} ({wins/max(1,episodes_finished)*100:.1f}%)")
+                print(f"Deaths: {deaths} ({deaths/max(1,episodes_finished)*100:.1f}%)")
+                print(f"Timeouts: {timeouts} ({timeouts/max(1,episodes_finished)*100:.1f}%)")
+                print(f"Overall Avg Reward: {np.mean(all_ep_rewards):.2f}")
+                print("="*40 + "\n")
+                # Reset counters for the next block
+                wins, deaths, timeouts, episodes_finished = 0, 0, 0, 0
 
             if timestep % UPDATE_TIMESTEP == 0:
                 agent.update(buffer)
                 os.makedirs("/content/checkpoints", exist_ok=True)
-                agent.save(f"/content/checkpoints/ppo_full_{timestep}.pt")
+                agent.save(f"/content/checkpoints/ppo_pure_{timestep}.pt")
 
-        print("Full match training finished.")
+        print("Pure attack training finished.")
 
     except Exception as e:
         print(f"Error during training: {e}")
