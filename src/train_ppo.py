@@ -9,7 +9,7 @@ from src.env.node_env import NodeEnv
 from src.agent.ppo import PPO, RolloutBuffer
 
 def train():
-    print("=== Starting PPO Training (Pure Attack Phase) ===")
+    print("=== Starting PPO Training (Safe Attack Phase) ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     K = 4
@@ -20,11 +20,10 @@ def train():
 
     agent = PPO(state_dim=OBS_DIM, action_dim=N_ACTIONS, lr=3e-4, device=device)
     
-    # Load the latest checkpoint
-    checkpoint_path = "/content/checkpoints/ppo_full_49664.pt"
+    checkpoint_path = "/content/checkpoints/ppo_pure_49664.pt"
     if Path(checkpoint_path).exists():
         agent.load(checkpoint_path)
-        print("Loaded full match checkpoint! Proceeding to pure attack phase.")
+        print("Loaded pure attack checkpoint! Proceeding to safe attack phase.")
     else:
         print("WARNING: Checkpoint not found. Starting from scratch.")
 
@@ -41,7 +40,6 @@ def train():
         episode_rewards = np.zeros(K)
         all_ep_rewards = []
         
-        # --- TRACKING METRICS ---
         wins = 0
         deaths = 0
         timeouts = 0
@@ -78,16 +76,18 @@ def train():
                     reset_needed = True
                     episodes_finished += 1
                     
-                    # Classify the episode
-                    if rewards[i] >= 90.0:  # Win bonus
+                    # FIXED CLASSIFIER: Check death first, then win, then timeout
+                    if rewards[i] <= -9.0:
+                        deaths += 1
+                        outcome = "DEATH"
+                    elif rewards[i] >= 90.0:
                         wins += 1
                         outcome = "WIN"
                     elif truncated[i] == 1:
                         timeouts += 1
                         outcome = "TIMEOUT"
                     else:
-                        deaths += 1
-                        outcome = "DEATH"
+                        outcome = "UNKNOWN"
                     
                     all_ep_rewards.append(episode_rewards[i])
                     if len(all_ep_rewards) > 100:
@@ -106,7 +106,6 @@ def train():
                     if dones[i]:
                         current_obs[i] = reset_frame["obs"][i]
 
-            # --- PRINT SUMMARY ---
             if timestep % 5000 == 0:
                 print("\n" + "="*40)
                 print(f"SUMMARY AT STEP {timestep}")
@@ -116,15 +115,14 @@ def train():
                 print(f"Timeouts: {timeouts} ({timeouts/max(1,episodes_finished)*100:.1f}%)")
                 print(f"Overall Avg Reward: {np.mean(all_ep_rewards):.2f}")
                 print("="*40 + "\n")
-                # Reset counters for the next block
                 wins, deaths, timeouts, episodes_finished = 0, 0, 0, 0
 
             if timestep % UPDATE_TIMESTEP == 0:
                 agent.update(buffer)
                 os.makedirs("/content/checkpoints", exist_ok=True)
-                agent.save(f"/content/checkpoints/ppo_pure_{timestep}.pt")
+                agent.save(f"/content/checkpoints/ppo_safe_{timestep}.pt")
 
-        print("Pure attack training finished.")
+        print("Safe attack training finished.")
 
     except Exception as e:
         print(f"Error during training: {e}")
