@@ -9,7 +9,7 @@ from src.env.node_env import NodeEnv
 from src.agent.ppo import PPO, RolloutBuffer
 
 def train():
-    print("=== Starting PPO Training (Solo Attack Phase) ===")
+    print("=== Starting PPO Training (Full Match Phase) ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     K = 4
@@ -20,11 +20,11 @@ def train():
 
     agent = PPO(state_dim=OBS_DIM, action_dim=N_ACTIONS, lr=3e-4, device=device)
     
-    # Load the previous checkpoint
-    checkpoint_path = "/content/checkpoints/ppo_aggressive_49664.pt"
+    # Load the aggressive attack checkpoint
+    checkpoint_path = "/content/checkpoints/ppo_solo_49664.pt"
     if Path(checkpoint_path).exists():
         agent.load(checkpoint_path)
-        print("Loaded aggressive checkpoint! Proceeding to solo attack phase.")
+        print("Loaded solo attack checkpoint! Proceeding to full match phase.")
     else:
         print("WARNING: Checkpoint not found. Starting from scratch.")
 
@@ -93,9 +93,9 @@ def train():
             if timestep % UPDATE_TIMESTEP == 0:
                 agent.update(buffer)
                 os.makedirs("/content/checkpoints", exist_ok=True)
-                agent.save(f"/content/checkpoints/ppo_solo_{timestep}.pt")
+                agent.save(f"/content/checkpoints/ppo_full_{timestep}.pt")
 
-        print("Solo attack training finished.")
+        print("Full match training finished.")
 
     except Exception as e:
         print(f"Error during training: {e}")
