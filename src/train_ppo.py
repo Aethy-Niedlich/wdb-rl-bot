@@ -9,14 +9,14 @@ from src.env.node_env import NodeEnv
 from src.agent.ppo import PPO, RolloutBuffer
 
 def train():
-    print("=== Starting PPO Training (Sandbox D5) ===")
+    print("=== Starting PPO Training (Extended Run) ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     K = 4
     OBS_DIM = 122
     N_ACTIONS = 32
-    MAX_STEPS = 2000 
-    UPDATE_TIMESTEP = 256 
+    MAX_STEPS = 20000       # Increased from 2000 to 20000
+    UPDATE_TIMESTEP = 512   # Update slightly less frequently for better batches
 
     agent = PPO(state_dim=OBS_DIM, action_dim=N_ACTIONS, lr=3e-4, device=device)
     
@@ -35,6 +35,9 @@ def train():
         buffer = RolloutBuffer()
         timestep = 0
         episode_rewards = np.zeros(K)
+        
+        # Tracking for moving average
+        all_ep_rewards = []
         
         while timestep < MAX_STEPS:
             actions = []
@@ -58,15 +61,24 @@ def train():
 
             timestep += K
             
-            # Fix: Only reset the environments that are actually done
+            # Reset logic
             reset_descs = []
             reset_needed = False
             for i in range(K):
                 if dones[i]:
-                    print(f"Step {timestep} | Env {i} finished! Ep Reward: {episode_rewards[i]:.2f}")
                     reset_descs.append({"kind": "round_start", "ego_team": 2})
                     reset_needed = True
-                    episode_rewards[i] = 0 # Reset ONLY this env's tracker
+                    
+                    # Save episode reward for tracking
+                    all_ep_rewards.append(episode_rewards[i])
+                    if len(all_ep_rewards) > 100:
+                        all_ep_rewards.pop(0)
+                        
+                    # Print with moving average
+                    avg_reward = np.mean(all_ep_rewards) if all_ep_rewards else 0.0
+                    print(f"Step {timestep} | Env {i} finished. Ep Reward: {episode_rewards[i]:.2f} | Avg (last 100): {avg_reward:.2f}")
+                    
+                    episode_rewards[i] = 0 
                 else:
                     reset_descs.append(None)
                     
@@ -76,14 +88,16 @@ def train():
                     if dones[i]:
                         current_obs[i] = reset_frame["obs"][i]
 
-            if timestep % 100 == 0:
-                print(f"Step {timestep}/{MAX_STEPS} | Current Step Rewards: {rewards}")
+            if timestep % 1000 == 0:
+                print(f"--- Step {timestep}/{MAX_STEPS} | Current Step Rewards: {rewards} ---")
 
             if timestep % UPDATE_TIMESTEP == 0:
                 print(f"Running PPO update at step {timestep}...")
                 agent.update(buffer)
                 os.makedirs("/content/checkpoints", exist_ok=True)
                 agent.save(f"/content/checkpoints/ppo_step_{timestep}.pt")
+
+        print("Extended training finished.")
 
     except Exception as e:
         print(f"Error during training: {e}")
