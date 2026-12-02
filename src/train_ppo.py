@@ -9,7 +9,7 @@ from src.env.node_env import NodeEnv
 from src.agent.ppo import PPO, RolloutBuffer
 
 def train():
-    print("=== Starting PPO Training (Safe Attack Phase) ===")
+    print("=== Starting PPO Training (BC + PPO Fine-Tuning) ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     K = 4
@@ -18,14 +18,15 @@ def train():
     MAX_STEPS = 50000       
     UPDATE_TIMESTEP = 512 
 
-    agent = PPO(state_dim=OBS_DIM, action_dim=N_ACTIONS, lr=3e-4, device=device)
+    agent = PPO(state_dim=OBS_DIM, action_dim=N_ACTIONS, lr=1e-4, device=device) # Lowered LR for fine-tuning
     
-    checkpoint_path = "/content/checkpoints/ppo_pure_49664.pt"
+    # Load the BC checkpoint, NOT the PPO checkpoints!
+    checkpoint_path = "/content/bc_best.pt"
     if Path(checkpoint_path).exists():
         agent.load(checkpoint_path)
-        print("Loaded pure attack checkpoint! Proceeding to safe attack phase.")
+        print("Loaded BC checkpoint! Proceeding to fine-tuning.")
     else:
-        print("WARNING: Checkpoint not found. Starting from scratch.")
+        print("WARNING: BC checkpoint not found. Training from scratch (this will be hard).")
 
     env = NodeEnv(bridge_dir="/content/wdb-rl-bot/bridge", K=K)
     env.start()
@@ -76,7 +77,7 @@ def train():
                     reset_needed = True
                     episodes_finished += 1
                     
-                    # FIXED CLASSIFIER: Check death first, then win, then timeout
+                    # Classify the episode
                     if rewards[i] <= -9.0:
                         deaths += 1
                         outcome = "DEATH"
@@ -120,9 +121,9 @@ def train():
             if timestep % UPDATE_TIMESTEP == 0:
                 agent.update(buffer)
                 os.makedirs("/content/checkpoints", exist_ok=True)
-                agent.save(f"/content/checkpoints/ppo_safe_{timestep}.pt")
+                agent.save(f"/content/checkpoints/ppo_bc_{timestep}.pt")
 
-        print("Safe attack training finished.")
+        print("BC Fine-tuning finished.")
 
     except Exception as e:
         print(f"Error during training: {e}")
