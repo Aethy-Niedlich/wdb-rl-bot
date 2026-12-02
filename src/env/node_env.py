@@ -27,7 +27,7 @@ class NodeEnv:
             cwd=self.bridge_dir,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=None, # <--- THIS IS THE FIX. Print Node.js errors directly to Colab!
             bufsize=0
         )
         
@@ -80,20 +80,17 @@ class NodeEnv:
         return self._parse_obs_frame()
 
     def _parse_obs_frame(self):
-        """Reads frames, skipping stats frames until it gets an OBS frame."""
         while True:
             frame = self._read_frame()
             if not frame:
                 raise RuntimeError("Node process died or closed stdout.")
                 
             if frame["tag"] == self.TAG_STATS:
-                # Ignore periodic stats frames during the loop
                 continue
                 
             if frame["tag"] != self.TAG_OBS:
                 raise RuntimeError(f"Expected OBS frame, got tag {hex(frame['tag'])}")
                 
-            # If we reach here, it's an OBS frame, so we parse it
             p = frame["payload"]
             
             obs_bytes = self.K * self.obs_dim * 4
