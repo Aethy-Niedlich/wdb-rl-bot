@@ -366,12 +366,14 @@ async function serveMode(){
     if (prevAlive && !nextAlive) {
         reward -= 10.0;
         isDone = 1;
+        process.stderr.write(`Env ${i} DIED at tick ${next.rl}! Penalty: -10.0\n`);
     }
     
     // 3. Win bonus & termination
     if (nextFte === 0 && nextAlive) {
         reward += 100.0;
         isDone = 1;
+        process.stderr.write(`Env ${i} WON at tick ${next.rl}! Bonus: +100.0\n`);
     }
     
     // 4. Truncation (timeout)
@@ -401,7 +403,10 @@ async function serveMode(){
       if (roundStartCache.has(cacheKey)) {
         const cached = roundStartCache.get(cacheKey);
         let egoSlot = cached.discs.findIndex(d => d !== null && d.team === desc.ego_team);
-        if (egoSlot === -1) egoSlot = cached.discs.findIndex(d => d !== null);
+        if (egoSlot === -1) {
+            process.stderr.write(`WARNING: Cache missed team ${desc.ego_team}. Defaulting to slot 0.\n`);
+            egoSlot = 0;
+        }
         return { state: cached, egoSlot, gameSettings: cached.gameSettings };
       }
 
@@ -419,8 +424,12 @@ async function serveMode(){
       roundStartCache.set(cacheKey, s);
       
       let egoSlot = s.discs.findIndex(d => d !== null && d.team === desc.ego_team);
-      if (egoSlot === -1) egoSlot = s.discs.findIndex(d => d !== null);
+      if (egoSlot === -1) {
+          process.stderr.write(`WARNING: Could not find team ${desc.ego_team}. Defaulting to slot 0.\n`);
+          egoSlot = 0;
+      }
       
+      process.stderr.write(`RESET: Found egoSlot ${egoSlot} for team ${desc.ego_team}\n`);
       return { state: s, egoSlot, gameSettings: settings };
     }
 
