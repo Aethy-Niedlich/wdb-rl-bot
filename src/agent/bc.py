@@ -1,6 +1,6 @@
 """
-Behavior Cloning training script (Contract A v3.2.1 compliant).
-Uses 122-dim observation and Categorical(32) action space.
+Behavior Cloning training script (Weighted & Combined).
+Loads all .jsonl logs, applies class weights to prioritize grappling, and trains.
 """
 
 import os
@@ -11,6 +11,7 @@ import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader
 from pathlib import Path
 from tqdm import tqdm
+import numpy as np
 
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
 from src.data.parse_wdb_tool import parse_log_file
@@ -33,21 +34,21 @@ class WDBDataset(Dataset):
             for tick in parsed["ticks"]:
                 feat = obs_builder.build(tick, ego_id=0, ball_id=6)
                 
-                # Extract labels (keys to mask to ID)
+                # Extract labels
                 actions = tick["actions"]
                 mask = keys_to_mask(
                     left=actions.get("left", False),
                     right=actions.get("right", False),
                     up=actions.get("up", False),
                     down=actions.get("down", False),
-                    heavy=False, # Not parsed yet
+                    heavy=False, 
                     grapple=actions.get("grapple", False)
                 )
                 label_id = mask_to_id(mask)
                 
                 self.samples.append((feat, label_id))
                 
-        print(f"Loaded {len(self.samples)} ticks.")
+        print(f"Loaded {len(self.samples)} ticks total.")
 
     def __len__(self):
         return len(self.samples)
@@ -57,7 +58,7 @@ class WDBDataset(Dataset):
         return torch.tensor(feat, dtype=torch.float32), torch.tensor(label_id, dtype=torch.long)
 
 
-def train_bc(data_dir: str, epochs: int = 15, batch_size: int = 256, lr: float = 1e-3):
+def train_bc(data_dir: str, epochs: int = 30, batch_size: int = 256, lr: float = 1e-4):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
 
@@ -66,7 +67,7 @@ def train_bc(data_dir: str, epochs: int = 15, batch_size: int = 256, lr: float =
         print("Error: No data found.")
         return
         
-    train_size = int(0.8 * len(dataset))
+    train_size = int(0.9 * len(dataset))
     val_size = len(dataset) - train_size
     train_dataset, val_dataset = torch.utils.data.random_split(dataset, [train_size, val_size])
     
@@ -74,7 +75,19 @@ def train_bc(data_dir: str, epochs: int = 15, batch_size: int = 256, lr: float =
     val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
 
     model = WDBPolicy(obs_dim=122, vocab_size=32).to(device)
-    criterion = nn.CrossEntropyLoss() # Single Categorical
+    
+    # --- CLASS WEIGHTS ---
+    # We calculate weights based on how often each action appears. 
+    # Rare actions (like grappling) get higher weights so the model doesn't ignore them.
+    print("Calculating class weights...")
+    all_labels = [dataset[i][1].item() for i in range(len(dataset))]
+    counts = np.bincount(all_labels, minlength=32)
+    # Weight = Total Samples / (Number of Classes * Count of Class)
+    # Add 1 to count to avoid division by zero
+    weights = len(all_labels) / (32 * (counts + 1)) 
+    weights_tensor = torch.tensor(weights, dtype=torch.float32).to(device)
+    
+    criterion = nn.CrossEntropyLoss(weight=weights_tensor)
     optimizer = optim.Adam(model.parameters(), lr=lr)
 
     best_val_loss = float('inf')
@@ -122,10 +135,10 @@ def train_bc(data_dir: str, epochs: int = 15, batch_size: int = 256, lr: float =
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
             os.makedirs("checkpoints", exist_ok=True)
-            torch.save(model.state_dict(), "checkpoints/bc_best.pt")
-            print(f"  -> Saved new best model to checkpoints/bc_best.pt")
+            torch.save(model.state_dict(), "checkpoints/bc_ultimate.pt")
+            print(f"  -> Saved new best model to checkpoints/bc_ultimate.pt")
 
 if __name__ == "__main__":
     DATA_DIR = "data/raw" 
     os.makedirs(DATA_DIR, exist_ok=True)
-    train_bc(data_dir=DATA_DIR, epochs=15, batch_size=256)
+    train_bc(data_dir=DATA_DIR, epochs=30, batch_size=256, lr=1e-4)
