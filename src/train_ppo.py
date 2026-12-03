@@ -9,22 +9,22 @@ from src.env.node_env import NodeEnv
 from src.agent.ppo import PPO, RolloutBuffer
 
 def train():
-    print("=== Starting PPO Training (Frozen BC Weights) ===")
+    print("=== Starting PPO Training (Aggressive BC Fine-Tuning) ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     K = 4
     OBS_DIM = 122
     N_ACTIONS = 32
-    MAX_STEPS = 500000       # Increased to 500k! PPO needs time.
-    UPDATE_TIMESTEP = 1024   # Larger batches for more stable updates
+    MAX_STEPS = 50000       
+    UPDATE_TIMESTEP = 512 
 
-    # Drop LR to 1e-5 to freeze the BC weights
-    agent = PPO(state_dim=OBS_DIM, action_dim=N_ACTIONS, lr=1e-5, device=device)
+    # Increased LR to 3e-4 to force the bot to learn
+    agent = PPO(state_dim=OBS_DIM, action_dim=N_ACTIONS, lr=3e-4, device=device)
     
     checkpoint_path = "/content/bc_best.pt"
     if Path(checkpoint_path).exists():
         agent.load(checkpoint_path)
-        print("Loaded BC checkpoint! Freezing weights for slow fine-tuning.")
+        print("Loaded BC checkpoint! Proceeding to aggressive fine-tuning.")
     else:
         print("WARNING: BC checkpoint not found. Training from scratch.")
 
@@ -77,7 +77,7 @@ def train():
                     reset_needed = True
                     episodes_finished += 1
                     
-                    if rewards[i] <= -40.0:
+                    if rewards[i] <= -9.0:
                         deaths += 1
                         outcome = "DEATH"
                     elif rewards[i] >= 90.0:
@@ -106,7 +106,7 @@ def train():
                     if dones[i]:
                         current_obs[i] = reset_frame["obs"][i]
 
-            if timestep % 10000 == 0:
+            if timestep % 5000 == 0:
                 print("\n" + "="*40)
                 print(f"SUMMARY AT STEP {timestep}")
                 print(f"Episodes Finished: {episodes_finished}")
@@ -120,9 +120,9 @@ def train():
             if timestep % UPDATE_TIMESTEP == 0:
                 agent.update(buffer)
                 os.makedirs("/content/checkpoints", exist_ok=True)
-                agent.save(f"/content/checkpoints/ppo_frozen_{timestep}.pt")
+                agent.save(f"/content/checkpoints/ppo_bc2_{timestep}.pt")
 
-        print("Frozen BC Fine-tuning finished.")
+        print("Aggressive BC Fine-tuning finished.")
 
     except Exception as e:
         print(f"Error during training: {e}")
