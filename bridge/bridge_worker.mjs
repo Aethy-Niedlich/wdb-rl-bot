@@ -309,6 +309,8 @@ async function serveMode(){
     }
     
     const prevAlive = prev.discs[env.egoSlot] != null;
+    const prevBall = prev.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
+    const wasGrappled = prev.discs[env.egoSlot] && prev.discs[env.egoSlot].swing && prevBall && prev.discs[env.egoSlot].swing.b === prevBall.id;
 
     const mask = VOCAB[actionId] | 0;
     const inp = new Array(prev.discs.length);
@@ -325,6 +327,8 @@ async function serveMode(){
             const hasBall = (opp.swing && opp.swing.b === b.id);
             
             if (hasBall) {
+                if (30 > opp.x + 1) oppMask |= 2; 
+                if (30 < opp.x - 1) oppMask |= 1; 
                 oppMask |= 32; 
             } else {
                 if (b.p[0] > opp.x + 1.0) oppMask |= 2;
@@ -349,30 +353,37 @@ async function serveMode(){
     const nextAlive = next.discs[env.egoSlot] != null;
     const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
     
-    // --- SAFE ATTACK REWARD LOGIC ---
+    // --- FROZEN BC REWARD LOGIC ---
     let reward = 0.0;
     let isTrunc = 0;
     let isDone = 0;
 
-    // 1. Death penalty
+    // 1. NO Time Penalty (Removed)
+    
+    // 2. Death penalty (Increased to -50)
     if (prevAlive && !nextAlive) {
-        reward -= 10.0;
+        reward -= 50.0;
         isDone = 1;
-        process.stderr.write(`Env ${i} DIED at tick ${next.rl}! Penalty: -10.0\n`);
+        process.stderr.write(`Env ${i} DIED at tick ${next.rl}! Penalty: -50.0\n`);
     }
     
-    // 2. Win bonus
+    // 3. Win bonus
     if (nextFte === 0 && nextAlive) {
         reward += 100.0;
         isDone = 1;
         process.stderr.write(`Env ${i} WON at tick ${next.rl}! Bonus: +100.0\n`);
     }
     
-    // 3. Swing Attack Reward & Proximity Penalty
+    // 4. MASSIVE Grapple and Swing Reward
     if (nextAlive && nextBall) {
         const ego = next.discs[env.egoSlot];
         const isGrappled = ego.swing && ego.swing.b === nextBall.id;
-        const distToBall = Math.hypot(nextBall.p[0] - ego.x, nextBall.p[1] - ego.y);
+
+        // One-time bonus for attaching grapple
+        if (isGrappled && !wasGrappled) {
+            reward += 20.0;
+            process.stderr.write(`Env ${i} GRAPPLED BALL! Bonus: +20.0\n`);
+        }
         
         if (isGrappled) {
             const ballVx = nextBall.lv[0];
@@ -380,15 +391,12 @@ async function serveMode(){
             const direction = (team === 2) ? 1 : -1;
             
             if (ballVx * direction > 1.5) {
-                reward += 5.0; 
+                reward += 20.0; 
             }
-        } else if (distToBall < 5.0) {
-            // Tiny penalty for being too close without grappling
-            reward -= 0.05;
         }
     }
 
-    // 5. Truncation (Only if the round didn't end via death)
+    // 5. Truncation
     if (!isDone && ((prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS))) {
         isTrunc = 1;
         isDone = 1;
