@@ -16,7 +16,10 @@ KEY_MAPPING = {
     "KeyD": "right",
     "KeyW": "up",
     "KeyS": "down",
+    "KeyX": "heavy",
     "Space": "heavy",
+    "KeyY": "grapple",
+    "KeyZ": "grapple",
     "KeyT": "grapple",
 }
 
