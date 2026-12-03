@@ -10,18 +10,15 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# Standard WDB Controls based on your logs
+# Standard WDB Controls
 KEY_MAPPING = {
-    "KeyA": "left",
-    "KeyD": "right",
-    "KeyW": "up",
-    "KeyS": "down",
-    "KeyX": "heavy",
-    "Space": "heavy",
-    "KeyY": "grapple",
-    "KeyZ": "grapple",
-    "KeyT": "grapple",
-}
+    "KeyA": "left", "ArrowLeft":, "left",
+    "KeyD": "right", "ArrowRight": "right",
+    "KeyW": "up",  "ArrowUp": "up",
+    "KeyS": "down", "ArrowDown": "down",
+    "KeyX": "heavy", "Space": "heavy", "ShiftLeft": "heavy", "ShiftRight": "heavy",
+    "KeyZ": "grapple", "KeyY": "grapple", "KeyT": "grapple", # BTW, KeyT is my grapple bind so like, I added it there so my replays don't get lost :sob: -Aethy 3/12/26 5:29 PM
+} 
 
 def parse_log_file(file_path: str) -> dict:
     """
