@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 # Standard WDB Controls
 KEY_MAPPING = {
-    "KeyA": "left", "ArrowLeft":, "left",
+    "KeyA": "left", "ArrowLeft": "left",
     "KeyD": "right", "ArrowRight": "right",
     "KeyW": "up",  "ArrowUp": "up",
     "KeyS": "down", "ArrowDown": "down",
