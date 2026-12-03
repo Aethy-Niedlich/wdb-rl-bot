@@ -316,7 +316,7 @@ async function serveMode(){
     const inp = new Array(prev.discs.length);
     if (env.egoSlot >= 0 && env.egoSlot < inp.length) inp[env.egoSlot] = maskToAct(mask);
     
-    // DUMMY OPPONENT
+    // DUMMY OPPONENT (Walks around while holding ball)
     const oppSlot = env.egoSlot === 0 ? 1 : 0;
     if (prev.discs[oppSlot] && prev.physics.bodies) {
         const opp = prev.discs[oppSlot];
@@ -327,9 +327,10 @@ async function serveMode(){
             const hasBall = (opp.swing && opp.swing.b === b.id);
             
             if (hasBall) {
-                if (30 > opp.x + 1) oppMask |= 2; 
-                if (30 < opp.x - 1) oppMask |= 1; 
-                oppMask |= 32; 
+                // Walk towards the center of the map while holding the ball
+                if (30 > opp.x + 1) oppMask |= 2; // right
+                if (30 < opp.x - 1) oppMask |= 1; // left
+                oppMask |= 32; // Hold
             } else {
                 if (b.p[0] > opp.x + 1.0) oppMask |= 2;
                 if (b.p[0] < opp.x - 1.0) oppMask |= 1;
@@ -353,18 +354,21 @@ async function serveMode(){
     const nextAlive = next.discs[env.egoSlot] != null;
     const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
     
-    // --- FROZEN BC REWARD LOGIC ---
+    // --- AGGRESSIVE BC FINE-TUNING REWARD LOGIC ---
     let reward = 0.0;
     let isTrunc = 0;
     let isDone = 0;
 
-    // 1. NO Time Penalty (Removed)
+    // 1. Time Penalty (Motivates scoring to end episode)
+    if (prevAlive && nextAlive) {
+        reward -= 0.01;
+    }
     
-    // 2. Death penalty (Increased to -50)
+    // 2. Death penalty
     if (prevAlive && !nextAlive) {
-        reward -= 50.0;
+        reward -= 10.0;
         isDone = 1;
-        process.stderr.write(`Env ${i} DIED at tick ${next.rl}! Penalty: -50.0\n`);
+        process.stderr.write(`Env ${i} DIED at tick ${next.rl}! Penalty: -10.0\n`);
     }
     
     // 3. Win bonus
@@ -374,15 +378,15 @@ async function serveMode(){
         process.stderr.write(`Env ${i} WON at tick ${next.rl}! Bonus: +100.0\n`);
     }
     
-    // 4. MASSIVE Grapple and Swing Reward
+    // 4. Grapple and Swing Reward
     if (nextAlive && nextBall) {
         const ego = next.discs[env.egoSlot];
         const isGrappled = ego.swing && ego.swing.b === nextBall.id;
 
         // One-time bonus for attaching grapple
         if (isGrappled && !wasGrappled) {
-            reward += 20.0;
-            process.stderr.write(`Env ${i} GRAPPLED BALL! Bonus: +20.0\n`);
+            reward += 5.0;
+            process.stderr.write(`Env ${i} GRAPPLED BALL! Bonus: +5.0\n`);
         }
         
         if (isGrappled) {
@@ -391,12 +395,12 @@ async function serveMode(){
             const direction = (team === 2) ? 1 : -1;
             
             if (ballVx * direction > 1.5) {
-                reward += 20.0; 
+                reward += 5.0; 
             }
         }
     }
 
-    // 5. Truncation
+    // 5. Truncation (Only if the round didn't end via death)
     if (!isDone && ((prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS))) {
         isTrunc = 1;
         isDone = 1;
