@@ -9,24 +9,24 @@ from src.env.node_env import NodeEnv
 from src.agent.ppo import PPO, RolloutBuffer
 
 def train():
-    print("=== Starting PPO Training (BC + PPO Fine-Tuning) ===")
+    print("=== Starting PPO Training (Frozen BC Weights) ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     K = 4
     OBS_DIM = 122
     N_ACTIONS = 32
-    MAX_STEPS = 50000       
-    UPDATE_TIMESTEP = 512 
+    MAX_STEPS = 500000       # Increased to 500k! PPO needs time.
+    UPDATE_TIMESTEP = 1024   # Larger batches for more stable updates
 
-    agent = PPO(state_dim=OBS_DIM, action_dim=N_ACTIONS, lr=1e-4, device=device) # Lowered LR for fine-tuning
+    # Drop LR to 1e-5 to freeze the BC weights
+    agent = PPO(state_dim=OBS_DIM, action_dim=N_ACTIONS, lr=1e-5, device=device)
     
-    # Load the BC checkpoint, NOT the PPO checkpoints!
     checkpoint_path = "/content/bc_best.pt"
     if Path(checkpoint_path).exists():
         agent.load(checkpoint_path)
-        print("Loaded BC checkpoint! Proceeding to fine-tuning.")
+        print("Loaded BC checkpoint! Freezing weights for slow fine-tuning.")
     else:
-        print("WARNING: BC checkpoint not found. Training from scratch (this will be hard).")
+        print("WARNING: BC checkpoint not found. Training from scratch.")
 
     env = NodeEnv(bridge_dir="/content/wdb-rl-bot/bridge", K=K)
     env.start()
@@ -77,8 +77,7 @@ def train():
                     reset_needed = True
                     episodes_finished += 1
                     
-                    # Classify the episode
-                    if rewards[i] <= -9.0:
+                    if rewards[i] <= -40.0:
                         deaths += 1
                         outcome = "DEATH"
                     elif rewards[i] >= 90.0:
@@ -107,7 +106,7 @@ def train():
                     if dones[i]:
                         current_obs[i] = reset_frame["obs"][i]
 
-            if timestep % 5000 == 0:
+            if timestep % 10000 == 0:
                 print("\n" + "="*40)
                 print(f"SUMMARY AT STEP {timestep}")
                 print(f"Episodes Finished: {episodes_finished}")
@@ -121,9 +120,9 @@ def train():
             if timestep % UPDATE_TIMESTEP == 0:
                 agent.update(buffer)
                 os.makedirs("/content/checkpoints", exist_ok=True)
-                agent.save(f"/content/checkpoints/ppo_bc_{timestep}.pt")
+                agent.save(f"/content/checkpoints/ppo_frozen_{timestep}.pt")
 
-        print("BC Fine-tuning finished.")
+        print("Frozen BC Fine-tuning finished.")
 
     except Exception as e:
         print(f"Error during training: {e}")
