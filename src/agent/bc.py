@@ -26,7 +26,7 @@ class WDBDataset(Dataset):
         obs_builder = ObservationBuilder()
         
         print(f"Loading data from {data_path}...")
-        for file_path in data_path.glob("*.jsonl"):
+        for file_path in list(data_path.glob("*.jsonl")) + list(data_path.glob("*.json")): # Deepseek didn't even stop to think whether or not to search for both jsonl and json files lol
             parsed = parse_log_file(str(file_path))
             if not parsed["ticks"]:
                 continue
