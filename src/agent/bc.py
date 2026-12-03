@@ -41,7 +41,7 @@ class WDBDataset(Dataset):
                     right=actions.get("right", False),
                     up=actions.get("up", False),
                     down=actions.get("down", False),
-                    heavy=False, 
+                    heavy=actions.get("heavy", False), 
                     grapple=actions.get("grapple", False)
                 )
                 label_id = mask_to_id(mask)
