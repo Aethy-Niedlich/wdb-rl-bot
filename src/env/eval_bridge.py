@@ -9,13 +9,13 @@ from src.env.node_env import NodeEnv
 from src.agent.model import WDBPolicy
 
 def run_evaluation():
-    print("Loading BC Model...")
-    device = torch.device("cpu")
+    print("Loading Ultimate BC Model...")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = WDBPolicy(obs_dim=122, vocab_size=32).to(device)
-    model_path = "/content/bc_best.pt"
+    model_path = "/content/checkpoints/bc_ultimate.pt"
     
     if not Path(model_path).exists():
-        print(f"ERROR: Model not found at {model_path}. Upload it to Colab root!")
+        print(f"ERROR: Model not found at {model_path}.")
         return
         
     model.load_state_dict(torch.load(model_path, map_location=device))
@@ -23,19 +23,18 @@ def run_evaluation():
     print("Model loaded successfully.")
 
     print("Starting Node Environment...")
-    # Initialize with K=1 (single environment) for this test
     env = NodeEnv(bridge_dir="/content/wdb-rl-bot/bridge", K=1)
     env.start()
 
     try:
-        # Reset using the replay file to get a valid starting state
-        print("Resetting environment...")
-        obs_frame = env.reset([{"kind": "replay", "path": "replays/321746.json", "tick": 0}])
+        print("Resetting environment with fresh round start...")
+        obs_frame = env.reset([{"kind": "round_start", "ego_team": 2}])
         
         obs_tensor = torch.tensor(obs_frame["obs"], dtype=torch.float32).to(device)
         
-        print("Running policy...")
-        for step in range(100):
+        print("Running policy (1000 steps)...")
+        total_reward = 0
+        for step in range(1000):
             with torch.no_grad():
                 logits, _ = model(obs_tensor)
                 action_id = torch.argmax(logits, dim=1).item()
@@ -49,12 +48,13 @@ def run_evaluation():
             rl = obs_frame["rl"][0]
             
             obs_tensor = torch.tensor(obs, dtype=torch.float32).to(device)
+            total_reward += reward
             
-            if step % 10 == 0:
-                print(f"Step {step:03d} | Action: {action_id:02d} | Reward: {reward:.2f} | Done: {done} | RL: {rl}")
+            if step % 30 == 0:
+                print(f"Step {step:03d} | Action: {action_id:02d} | Reward: {reward:.2f} | RL: {rl}")
                 
             if done:
-                print(f"Episode finished at step {step}.")
+                print(f"Episode finished at step {step}. Total Reward: {total_reward:.2f}")
                 break
                 
     except Exception as e:
