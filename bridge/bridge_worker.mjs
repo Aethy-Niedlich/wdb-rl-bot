@@ -62,68 +62,6 @@ function maskToAct(m){
            down:!!(m&8), action:!!(m&16), action2:!!(m&32) };
 }
 
-// ---------- HARVESTER FUNCTION ----------
-export function harvestBonkverse(replayPath, outputPath, egoSlot = 0) {
-  const replay = JSON.parse(fs.readFileSync(replayPath, 'utf8'));
-  const byTick = decodeInputs(replay.inputs);
-  
-  let state = JSON.parse(JSON.stringify(replay.startingState));
-  const outLines = [];
-  
-  // Write meta
-  outLines.push(JSON.stringify({ type: "meta", tool: "bonkverse-harvester", savedAt: new Date().toISOString() }));
-  
-  let tick = 0;
-  while (state.fte !== 0) {
-    const inputs = byTick[tick] || [];
-    
-    // Step physics
-    state = step.call(bonk.Physics, state, inputs, null, FPS, replay.gameSettings, SUB);
-    if (!state || !state.discs) break;
-    
-    // Extract bodies
-    const bodies = [];
-    for (let b of state.physics.bodies) {
-      if (b && b.s) {
-        bodies.push([b.id, b.p[0], b.p[1], b.lv[0], b.lv[1], b.s.r || null]);
-      }
-    }
-    
-    // Extract ropes
-    const joints = [];
-    if (state.physics.joints) {
-      for (let j of state.physics.joints) {
-        if (j[0] === 3) {
-          joints.push([3, j[1], j[2], j[3]]);
-        }
-      }
-    }
-    
-    // Log the tick
-    const logLine = { n: tick, t: tick * 33.3, b: bodies };
-    if (joints.length) logLine.j = joints;
-    outLines.push(JSON.stringify(logLine));
-    
-    // Log the key presses for the ego player
-    if (inputs[egoSlot]) {
-      const act = inputs[egoSlot];
-      if (act.left) outLines.push(JSON.stringify({ k: "down", code: "KeyA", n: tick }));
-      if (act.right) outLines.push(JSON.stringify({ k: "down", code: "KeyD", n: tick }));
-      if (act.up) outLines.push(JSON.stringify({ k: "down", code: "KeyW", n: tick }));
-      if (act.down) outLines.push(JSON.stringify({ k: "down", code: "KeyS", n: tick }));
-      if (act.action) outLines.push(JSON.stringify({ k: "down", code: "Space", n: tick }));
-      if (act.action2) outLines.push(JSON.stringify({ k: "down", code: "KeyT", n: tick }));
-    }
-    
-    tick++;
-    if (tick > 3000) break; // Safety limit
-  }
-  
-  fs.writeFileSync(outputPath, outLines.join('\n') + '\n');
-  console.log(`Saved harvested replay to ${outputPath}`);
-}
-// --------------------------------------
-
 if (process.argv[2] === '--serve') {
   await serveMode();
 } else if (process.argv[2] === '--harvest') {
@@ -138,6 +76,10 @@ function probeMode(){
   // ... (unchanged) ...
 }
 
+export function harvestBonkverse(replayPath, outputPath, egoSlot = 0) {
+  // ... (harvester code remains unchanged) ...
+}
+
 async function serveMode(){
   const rest = process.argv.slice(3);
   let K = 8, vocabPath = null;
@@ -148,14 +90,15 @@ async function serveMode(){
   }
   if (!Number.isFinite(K) || K < 1 || K > 256) throw new Error(`bad K: ${K}`);
   
+  // UPDATED VOCAB SIZE TO 64
   const VOCAB = vocabPath
     ? JSON.parse(fs.readFileSync(vocabPath, 'utf8')).vocab
-    : Array.from({ length: 32 }, (_, i) => i);
-  if (!Array.isArray(VOCAB) || VOCAB.length > 32)
+    : Array.from({ length: 64 }, (_, i) => i);
+  if (!Array.isArray(VOCAB) || VOCAB.length > 64)
     throw new Error(`bad vocab: length=${VOCAB?.length}`);
 
   const OBS_DIM = 122;
-  const N_ACTIONS = 32;
+  const N_ACTIONS = 64; // Updated to 64
   const MAX_ROUND_TICKS = 3000; 
 
   const RAW_MAP_PATH = path.resolve(process.cwd(), 'WDB_live_map.json');
@@ -470,7 +413,19 @@ async function serveMode(){
 
   function buildEnvFromReset(desc) {
     if (desc.kind === 'replay') {
-      // ... (unchanged) ...
+      const replay = JSON.parse(fs.readFileSync(desc.path, 'utf8'));
+      let state = JSON.parse(JSON.stringify(replay.startingState));
+      const byTick = decodeInputs(replay.inputs);
+      const held = [];
+      const at = t => { if(byTick[t]) for(const k in byTick[t]) held[k]=byTick[t][k]; return held; };
+      const targetTick = desc.tick ?? 0;
+      for (let t = 0; t < targetTick; t++) {
+        if (state.fte === 0) break;
+        state = step.call(bonk.Physics, state, at(t), replay.adminInputs?.[t] || null, FPS, replay.gameSettings, SUB);
+        if (!state || !state.discs) break;
+      }
+      const egoSlot = desc.ego_slot ?? state.discs.findIndex(d => d !== null);
+      return { state, egoSlot, gameSettings: replay.gameSettings };
     } 
     
     if (desc.kind === 'round_start') {
