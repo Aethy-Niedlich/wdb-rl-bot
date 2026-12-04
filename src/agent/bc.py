@@ -12,7 +12,7 @@ import random
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
 from src.data.parse_wdb_tool import parse_log_file
 from src.agent.model import WDBPolicy
-from src.agent.action_codec import keys_to_mask, mask_to_id
+from src.agent.action_codec import keys_to_mask, mask_to_id, VOCAB_SIZE
 from src.env.observation import ObservationBuilder
 
 class WDBDataset(Dataset):
@@ -60,7 +60,6 @@ def train_bc(data_dir: str, epochs: int = 30, batch_size: int = 256, lr: float =
         print("Error: No data found.")
         return
 
-    # --- FILE-LEVEL SPLIT (Prevents Data Leakage) ---
     random.seed(42)
     random.shuffle(all_files)
     split_idx = int(0.8 * len(all_files))
@@ -77,16 +76,15 @@ def train_bc(data_dir: str, epochs: int = 30, batch_size: int = 256, lr: float =
         print("Error: Not enough data to split.")
         return
 
-    # num_workers=2 speeds up data loading and prevents CPU bottleneck
     train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=2)
     val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=2)
 
-    model = WDBPolicy(obs_dim=122, vocab_size=32).to(device)
+    # Increased vocab_size to 64
+    model = WDBPolicy(obs_dim=122, vocab_size=64).to(device)
     
-    # Class weights to prevent "do nothing" spam
     all_labels = [train_dataset[i][1].item() for i in range(len(train_dataset))]
-    counts = np.bincount(all_labels, minlength=32)
-    weights = len(all_labels) / (32 * (counts + 1)) 
+    counts = np.bincount(all_labels, minlength=64)
+    weights = len(all_labels) / (64 * (counts + 1)) 
     weights_tensor = torch.tensor(weights, dtype=torch.float32).to(device)
     
     criterion = nn.CrossEntropyLoss(weight=weights_tensor)
