@@ -454,18 +454,33 @@ async function serveMode(){
     let isTrunc = 0;
     let isDone = 0;
 
-    if (prevAlive && !nextAlive) {
-        reward -= 50.0;
-        isDone = 1;
-        process.stderr.write(`Env ${i} DIED at tick ${next.rl}! Penalty: -50.0\n`);
+    // 1. Time Penalty (encourage scoring)
+    if (prevAlive && nextAlive) {
+        reward -= 0.02;
     }
     
+    // 2. Death penalty (Reduced to -20)
+    if (prevAlive && !nextAlive) {
+        reward -= 20.0;
+        isDone = 1;
+        process.stderr.write(`Env ${i} DIED at tick ${next.rl}! Penalty: -20.0\n`);
+    }
+    
+    // 3. Win bonus
     if (nextFte === 0 && nextAlive) {
         reward += 100.0;
         isDone = 1;
         process.stderr.write(`Env ${i} WON at tick ${next.rl}! Bonus: +100.0\n`);
     }
     
+    // 4. Proximity Reward (Guides it to the ball)
+    if (prevAlive && nextAlive && prevBall && nextBall) {
+        const prevDist = Math.hypot(prevBall.p[0] - prev.discs[env.egoSlot].x, prevBall.p[1] - prev.discs[env.egoSlot].y);
+        const nextDist = Math.hypot(nextBall.p[0] - next.discs[env.egoSlot].x, nextBall.p[1] - next.discs[env.egoSlot].y);
+        reward += (prevDist - nextDist) * 0.1; // +0.1 per unit closer
+    }
+    
+    // 5. Swing Attack Reward
     if (nextAlive && nextBall) {
         const ego = next.discs[env.egoSlot];
         const isGrappled = ego.swing && ego.swing.b === nextBall.id;
@@ -481,11 +496,12 @@ async function serveMode(){
             const direction = (team === 2) ? 1 : -1;
             
             if (ballVx * direction > 1.5) {
-                reward += 20.0; 
+                reward += 50.0; // Increased to 50!
             }
         }
     }
 
+    // 6. Truncation
     if (!isDone && ((prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS))) {
         isTrunc = 1;
         isDone = 1;
