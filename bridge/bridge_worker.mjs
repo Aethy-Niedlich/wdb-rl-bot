@@ -72,12 +72,102 @@ if (process.argv[2] === '--serve') {
   probeMode();
 }
 
-function probeMode(){
-  // ... (unchanged) ...
+export function harvestBonkverse(replayPath, outputPath, egoSlot = 0) {
+  const replay = JSON.parse(fs.readFileSync(replayPath, 'utf8'));
+  const byTick = decodeInputs(replay.inputs);
+  
+  let state = JSON.parse(JSON.stringify(replay.startingState));
+  const outLines = [];
+  
+  outLines.push(JSON.stringify({ type: "meta", tool: "bonkverse-harvester", savedAt: new Date().toISOString() }));
+  
+  let tick = 0;
+  while (state.fte !== 0) {
+    const inputs = byTick[tick] || [];
+    
+    state = step.call(bonk.Physics, state, inputs, null, FPS, replay.gameSettings, SUB);
+    if (!state || !state.discs) break;
+    
+    const bodies = [];
+    for (let b of state.physics.bodies) {
+      if (b && b.s) {
+        bodies.push([b.id, b.p[0], b.p[1], b.lv[0], b.lv[1], b.s.r || null]);
+      }
+    }
+    
+    const joints = [];
+    if (state.physics.joints) {
+      for (let j of state.physics.joints) {
+        if (j[0] === 3) {
+          joints.push([3, j[1], j[2], j[3]]);
+        }
+      }
+    }
+    
+    const logLine = { n: tick, t: tick * 33.3, b: bodies };
+    if (joints.length) logLine.j = joints;
+    outLines.push(JSON.stringify(logLine));
+    
+    if (inputs[egoSlot]) {
+      const act = inputs[egoSlot];
+      if (act.left) outLines.push(JSON.stringify({ k: "down", code: "KeyA", n: tick }));
+      if (act.right) outLines.push(JSON.stringify({ k: "down", code: "KeyD", n: tick }));
+      if (act.up) outLines.push(JSON.stringify({ k: "down", code: "KeyW", n: tick }));
+      if (act.down) outLines.push(JSON.stringify({ k: "down", code: "KeyS", n: tick }));
+      if (act.action) outLines.push(JSON.stringify({ k: "down", code: "Space", n: tick }));
+      if (act.action2) outLines.push(JSON.stringify({ k: "down", code: "KeyT", n: tick }));
+    }
+    
+    tick++;
+    if (tick > 3000) break;
+  }
+  
+  fs.writeFileSync(outputPath, outLines.join('\n') + '\n');
+  console.log(`Saved harvested replay to ${outputPath}`);
 }
 
-export function harvestBonkverse(replayPath, outputPath, egoSlot = 0) {
-  // ... (harvester code remains unchanged) ...
+function probeMode(){
+  const K = Number(process.argv[2] || 8);
+  const T = Number(process.argv[3] || 500);
+  const REPLAY_PATH = process.argv[4] || new URL('./replays/321746.json', import.meta.url).pathname;
+
+  const replay = JSON.parse(fs.readFileSync(REPLAY_PATH,'utf8'));
+  const byTick = decodeInputs(replay.inputs);
+
+  const envs = [];
+  for(let k=0; k<K; k++){
+    const held = [];
+    const at = t => { if(byTick[t]) for(const key in byTick[t]) held[key]=byTick[t][key]; return held; };
+    envs.push({
+      state: JSON.parse(JSON.stringify(replay.startingState)),
+      at, t: 0, atk: replay.adminInputs?.[0] || null
+    });
+  }
+
+  function makeObs(state){
+    const obs = [];
+    for(let s=0; s<state.discs.length; s++){
+      const d = state.discs[s];
+      if(d){ obs.push(d.x, d.y, d.xv, d.yv, d.a, d.av, d.a1a); }
+    }
+    const bb = state.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
+    if(bb){ obs.push(bb.p[0], bb.p[1], bb.lv[0], bb.lv[1], bb.a, bb.av); }
+    return new Float32Array(obs);
+  }
+
+  const t2 = performance.now();
+  for(let t=0; t<T; t++){
+    for(let k=0; k<K; k++){
+      const env = envs[k];
+      if(env.state.fte === 0) continue;
+      const inp = env.at(env.t);
+      env.state = step.call(bonk.Physics, env.state, inp, env.atk, FPS, replay.gameSettings, SUB);
+      env.t++;
+    }
+  }
+  const totalTime = performance.now() - t2;
+  const stepsPerSec = (T * K) / (totalTime / 1000);
+  console.log(`Benchmark complete. Steps/s: ${stepsPerSec.toFixed(0)}`);
 }
 
 async function serveMode(){
@@ -90,7 +180,6 @@ async function serveMode(){
   }
   if (!Number.isFinite(K) || K < 1 || K > 256) throw new Error(`bad K: ${K}`);
   
-  // UPDATED VOCAB SIZE TO 64
   const VOCAB = vocabPath
     ? JSON.parse(fs.readFileSync(vocabPath, 'utf8')).vocab
     : Array.from({ length: 64 }, (_, i) => i);
@@ -98,7 +187,7 @@ async function serveMode(){
     throw new Error(`bad vocab: length=${VOCAB?.length}`);
 
   const OBS_DIM = 122;
-  const N_ACTIONS = 64; // Updated to 64
+  const N_ACTIONS = 64;
   const MAX_ROUND_TICKS = 3000; 
 
   const RAW_MAP_PATH = path.resolve(process.cwd(), 'WDB_live_map.json');
@@ -325,7 +414,6 @@ async function serveMode(){
     const inp = new Array(prev.discs.length);
     if (env.egoSlot >= 0 && env.egoSlot < inp.length) inp[env.egoSlot] = maskToAct(mask);
     
-    // DUMMY OPPONENT
     const oppSlot = env.egoSlot === 0 ? 1 : 0;
     if (prev.discs[oppSlot] && prev.physics.bodies) {
         const opp = prev.discs[oppSlot];
@@ -362,7 +450,6 @@ async function serveMode(){
     const nextAlive = next.discs[env.egoSlot] != null;
     const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
     
-    // --- FROZEN BC REWARD LOGIC ---
     let reward = 0.0;
     let isTrunc = 0;
     let isDone = 0;
