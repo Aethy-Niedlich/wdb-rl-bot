@@ -1,8 +1,3 @@
-"""
-Behavior Cloning training script (Weighted & Combined).
-Loads all .jsonl logs, applies class weights to prioritize grappling, and trains.
-"""
-
 import os
 import sys
 import torch
@@ -12,21 +7,20 @@ from torch.utils.data import Dataset, DataLoader
 from pathlib import Path
 from tqdm import tqdm
 import numpy as np
+import random
 
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
 from src.data.parse_wdb_tool import parse_log_file
 from src.agent.model import WDBPolicy
 from src.agent.action_codec import keys_to_mask, mask_to_id
+from src.env.observation import ObservationBuilder
 
 class WDBDataset(Dataset):
-    def __init__(self, data_dir: str):
+    def __init__(self, file_paths: list):
         self.samples = []
-        data_path = Path(data_dir)
-        from src.env.observation import ObservationBuilder
         obs_builder = ObservationBuilder()
         
-        print(f"Loading data from {data_path}...")
-        for file_path in list(data_path.glob("*.jsonl")) + list(data_path.glob("*.json")): # Deepseek didn't even stop to think whether or not to search for both jsonl and json files lol
+        for file_path in file_paths:
             parsed = parse_log_file(str(file_path))
             if not parsed["ticks"]:
                 continue
@@ -34,7 +28,6 @@ class WDBDataset(Dataset):
             for tick in parsed["ticks"]:
                 feat = obs_builder.build(tick, ego_id=0, ball_id=6)
                 
-                # Extract labels
                 actions = tick["actions"]
                 mask = keys_to_mask(
                     left=actions.get("left", False),
@@ -47,8 +40,6 @@ class WDBDataset(Dataset):
                 label_id = mask_to_id(mask)
                 
                 self.samples.append((feat, label_id))
-                
-        print(f"Loaded {len(self.samples)} ticks total.")
 
     def __len__(self):
         return len(self.samples)
@@ -62,28 +53,39 @@ def train_bc(data_dir: str, epochs: int = 30, batch_size: int = 256, lr: float =
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
 
-    dataset = WDBDataset(data_dir)
-    if len(dataset) == 0:
+    data_path = Path(data_dir)
+    all_files = list(data_path.glob("*.jsonl")) + list(data_path.glob("*.json"))
+    
+    if not all_files:
         print("Error: No data found.")
         return
-        
-    train_size = int(0.9 * len(dataset))
-    val_size = len(dataset) - train_size
-    train_dataset, val_dataset = torch.utils.data.random_split(dataset, [train_size, val_size])
+
+    # --- FILE-LEVEL SPLIT (Prevents Data Leakage) ---
+    random.seed(42)
+    random.shuffle(all_files)
+    split_idx = int(0.8 * len(all_files))
+    train_files = all_files[:split_idx]
+    val_files = all_files[split_idx:]
+
+    print(f"Train files: {len(train_files)} | Val files: {len(val_files)}")
+
+    train_dataset = WDBDataset(train_files)
+    val_dataset = WDBDataset(val_files)
     
-    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
-    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
+    print(f"Train Ticks: {len(train_dataset)} | Val Ticks: {len(val_dataset)}")
+    if len(train_dataset) == 0 or len(val_dataset) == 0:
+        print("Error: Not enough data to split.")
+        return
+
+    # num_workers=2 speeds up data loading and prevents CPU bottleneck
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=2)
+    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=2)
 
     model = WDBPolicy(obs_dim=122, vocab_size=32).to(device)
     
-    # --- CLASS WEIGHTS ---
-    # We calculate weights based on how often each action appears. 
-    # Rare actions (like grappling) get higher weights so the model doesn't ignore them.
-    print("Calculating class weights...")
-    all_labels = [dataset[i][1].item() for i in range(len(dataset))]
+    # Class weights to prevent "do nothing" spam
+    all_labels = [train_dataset[i][1].item() for i in range(len(train_dataset))]
     counts = np.bincount(all_labels, minlength=32)
-    # Weight = Total Samples / (Number of Classes * Count of Class)
-    # Add 1 to count to avoid division by zero
     weights = len(all_labels) / (32 * (counts + 1)) 
     weights_tensor = torch.tensor(weights, dtype=torch.float32).to(device)
     
@@ -91,6 +93,8 @@ def train_bc(data_dir: str, epochs: int = 30, batch_size: int = 256, lr: float =
     optimizer = optim.Adam(model.parameters(), lr=lr)
 
     best_val_loss = float('inf')
+    patience = 3
+    patience_counter = 0
     
     for epoch in range(epochs):
         model.train()
@@ -109,7 +113,6 @@ def train_bc(data_dir: str, epochs: int = 30, batch_size: int = 256, lr: float =
             train_loss += loss.item()
             loop.set_postfix(loss=loss.item())
             
-        # Validation
         model.eval()
         val_loss = 0.0
         correct = 0
@@ -134,9 +137,16 @@ def train_bc(data_dir: str, epochs: int = 30, batch_size: int = 256, lr: float =
         
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
+            patience_counter = 0
             os.makedirs("checkpoints", exist_ok=True)
             torch.save(model.state_dict(), "checkpoints/bc_ultimate.pt")
             print(f"  -> Saved new best model to checkpoints/bc_ultimate.pt")
+        else:
+            patience_counter += 1
+            print(f"  -> Val loss didn't improve. Patience: {patience_counter}/{patience}")
+            if patience_counter >= patience:
+                print("Early stopping triggered. Model stopped improving.")
+                break
 
 if __name__ == "__main__":
     DATA_DIR = "data/raw" 
