@@ -1,13 +1,13 @@
 """
 PyTorch model for WDB Policy.
-Obs: 122-dim. Action: Single Categorical(64).
+Obs: 122-dim. Action: Single Categorical(32).
 """
 
 import torch
 import torch.nn as nn
 
 class WDBPolicy(nn.Module):
-    def __init__(self, obs_dim: int = 122, hidden_dim: int = 256, vocab_size: int = 64):
+    def __init__(self, obs_dim: int = 122, hidden_dim: int = 256, vocab_size: int = 32):
         super().__init__()
         
         self.obs_dim = obs_dim
