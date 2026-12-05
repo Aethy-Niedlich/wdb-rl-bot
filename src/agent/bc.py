@@ -1,5 +1,6 @@
 import os
 import sys
+import json
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -21,25 +22,53 @@ class WDBDataset(Dataset):
         obs_builder = ObservationBuilder()
         
         for file_path in file_paths:
-            parsed = parse_log_file(str(file_path))
-            if not parsed["ticks"]:
-                continue
+            # Read the first line to detect format
+            with open(file_path, 'r', encoding='utf-8') as f:
+                first_line = f.readline().strip()
                 
-            for tick in parsed["ticks"]:
-                feat = obs_builder.build(tick, ego_id=0, ball_id=6)
-                
-                actions = tick["actions"]
-                mask = keys_to_mask(
-                    left=actions.get("left", False),
-                    right=actions.get("right", False),
-                    up=actions.get("up", False),
-                    down=actions.get("down", False),
-                    heavy=actions.get("heavy", False), 
-                    grapple=actions.get("grapple", False)
-                )
-                label_id = mask_to_id(mask)
-                
-                self.samples.append((feat, label_id))
+            is_tensor_format = False
+            if first_line:
+                try:
+                    data = json.loads(first_line)
+                    if isinstance(data, dict) and "obs" in data and "action" in data:
+                        is_tensor_format = True
+                except:
+                    pass
+            
+            if is_tensor_format:
+                # Bonkverse Tensor Format
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line: continue
+                        try:
+                            data = json.loads(line)
+                            obs = np.array(data["obs"], dtype=np.float32)
+                            label_id = mask_to_id(data["action"])
+                            self.samples.append((obs, label_id))
+                        except:
+                            pass
+            else:
+                # wdb-tool Format
+                parsed = parse_log_file(str(file_path))
+                if not parsed["ticks"]:
+                    continue
+                    
+                for tick in parsed["ticks"]:
+                    feat = obs_builder.build(tick, ego_id=0, ball_id=6)
+                    
+                    actions = tick["actions"]
+                    mask = keys_to_mask(
+                        left=actions.get("left", False),
+                        right=actions.get("right", False),
+                        up=actions.get("up", False),
+                        down=actions.get("down", False),
+                        heavy=actions.get("heavy", False), 
+                        grapple=actions.get("grapple", False)
+                    )
+                    label_id = mask_to_id(mask)
+                    
+                    self.samples.append((feat, label_id))
 
     def __len__(self):
         return len(self.samples)
