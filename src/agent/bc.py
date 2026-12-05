@@ -79,12 +79,11 @@ def train_bc(data_dir: str, epochs: int = 30, batch_size: int = 256, lr: float =
     train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=2)
     val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=2)
 
-    # Increased vocab_size to 64
-    model = WDBPolicy(obs_dim=122, vocab_size=64).to(device)
+    model = WDBPolicy(obs_dim=122, vocab_size=VOCAB_SIZE).to(device)
     
     all_labels = [train_dataset[i][1].item() for i in range(len(train_dataset))]
-    counts = np.bincount(all_labels, minlength=64)
-    weights = len(all_labels) / (64 * (counts + 1)) 
+    counts = np.bincount(all_labels, minlength=VOCAB_SIZE)
+    weights = len(all_labels) / (VOCAB_SIZE * (counts + 1)) 
     weights_tensor = torch.tensor(weights, dtype=torch.float32).to(device)
     
     criterion = nn.CrossEntropyLoss(weight=weights_tensor)
