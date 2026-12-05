@@ -9,19 +9,17 @@ from src.env.node_env import NodeEnv
 from src.agent.ppo import PPO, RolloutBuffer
 
 def train():
-    print("=== Starting PPO Training (BC Fine-Tuning with Dense Rewards) ===")
+    print("=== Starting PPO Training (RuleBoss Fine-Tuning) ===")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     K = 4
     OBS_DIM = 122
-    N_ACTIONS = 64
+    N_ACTIONS = 32
     MAX_STEPS = 500000       
     UPDATE_TIMESTEP = 1024 
 
-    # Lowered LR to fine-tune BC weights
     agent = PPO(state_dim=OBS_DIM, action_dim=N_ACTIONS, lr=1e-4, device=device)
     
-    # Load the BC model we just trained
     checkpoint_path = "/content/checkpoints/bc_ultimate.pt"
     if Path(checkpoint_path).exists():
         agent.load(checkpoint_path)
@@ -78,7 +76,7 @@ def train():
                     reset_needed = True
                     episodes_finished += 1
                     
-                    if rewards[i] <= -15.0:
+                    if rewards[i] <= -20.0:
                         deaths += 1
                         outcome = "DEATH"
                     elif rewards[i] >= 90.0:
@@ -95,7 +93,7 @@ def train():
                         all_ep_rewards.pop(0)
                         
                     avg_reward = np.mean(all_ep_rewards) if all_ep_rewards else 0.0
-                    if timestep % 1000 < K: # Only print occasionally to avoid spam
+                    if timestep % 1000 < K: 
                         print(f"Step {timestep} | Env {i} {outcome}. Ep Reward: {episode_rewards[i]:.2f} | Avg: {avg_reward:.2f}")
                     
                     episode_rewards[i] = 0 
@@ -122,9 +120,9 @@ def train():
             if timestep % UPDATE_TIMESTEP == 0:
                 agent.update(buffer)
                 os.makedirs("/content/checkpoints", exist_ok=True)
-                agent.save(f"/content/checkpoints/ppo_dense_{timestep}.pt")
+                agent.save(f"/content/checkpoints/ppo_rb_{timestep}.pt")
 
-        print("Dense Reward Fine-tuning finished.")
+        print("RuleBoss Fine-tuning finished.")
 
     except Exception as e:
         print(f"Error during training: {e}")
