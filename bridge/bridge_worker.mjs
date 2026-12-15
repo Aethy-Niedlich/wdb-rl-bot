@@ -44,7 +44,7 @@ const bonk = (await import('./bonk-core.mjs')).createBonkCore(box2d, { thumbScal
 
 // Resolve JsRuleBoss from bridge modules if present; fallback to idle/null boss.
 let JsRuleBoss = null;
-for (const modPath of ['./js_rule_boss.mjs', './opponents.mjs', './boss_rule.mjs', './boss.mjs', './boss.mjs']) {
+for (const modPath of ['./js_rule_boss.mjs', './opponents.mjs', './boss_rule.mjs', './boss.mjs']) {
   try {
     const mod = await import(modPath);
     if (mod && mod.JsRuleBoss) { JsRuleBoss = mod.JsRuleBoss; break; }
@@ -344,7 +344,7 @@ if (process.argv[2] === '--serve') {
 }
 
 // --- NATIVE BONKVERSE TENSOR HARVESTER ---
-export function harvestTensors(replayPath, outputPath, egoSlot = 0) {
+export function harvestTensors(replayPath, outputPath, egoSlot = null) {
   const replay = JSON.parse(fs.readFileSync(replayPath, 'utf8'));
   const byTick = decodeInputs(replay.inputs);
   
@@ -352,36 +352,45 @@ export function harvestTensors(replayPath, outputPath, egoSlot = 0) {
   const outLines = [];
   
   let tick = 0;
-  let prevMask = 0;
+  const held = [];
+  const prevMaskBySlot = {};
   const outBuf = new Float32Array(OBS_DIM);
   
-  while (state && state.fte !== 0) {
-    const inputs = byTick[tick] || [];
+  while (state && state.fte !== 0 && tick <= 3000) {
+    if (byTick[tick]) {
+      for (const slot in byTick[tick]) held[slot] = byTick[tick][slot];
+    }
     
-    buildObs(state, egoSlot, prevMask, outBuf, 0);
-    const obsArray = Array.from(outBuf);
+    const active = (state.ftu ?? -1) <= -1;
+    if (active && state.discs) {
+      const slots = (egoSlot !== null && egoSlot !== undefined) ? [egoSlot] : state.discs.map((d, i) => d ? i : -1).filter(i => i >= 0);
+      for (const s of slots) {
+        if (state.discs[s] == null) continue;
+        buildObs(state, s, prevMaskBySlot[s] || 0, outBuf, 0);
+        const obsArray = Array.from(outBuf);
+        const act = held[s] || { left: false, right: false, up: false, down: false, action: false, action2: false };
+        let mask = 0;
+        if (act.left) mask |= 1;
+        if (act.right) mask |= 2;
+        if (act.up) mask |= 4;
+        if (act.down) mask |= 8;
+        if (act.action) mask |= 16;
+        if (act.action2) mask |= 32;
+        prevMaskBySlot[s] = mask;
+        outLines.push(JSON.stringify({ obs: obsArray, action: mask }));
+      }
+    }
     
-    const act = inputs[egoSlot] || { left: false, right: false, up: false, down: false, action: false, action2: false };
-    let mask = 0;
-    if (act.left) mask |= 1;
-    if (act.right) mask |= 2;
-    if (act.up) mask |= 4;
-    if (act.down) mask |= 8;
-    if (act.action) mask |= 16;
-    if (act.action2) mask |= 32;
-    prevMask = mask;
-    
-    outLines.push(JSON.stringify({ obs: obsArray, action: mask }));
-    
-    state = step.call(bonk.Physics, state, inputs, null, FPS, replay.gameSettings, SUB);
-    if (!state || !state.discs) break;
-    
+    const next = step.call(bonk.Physics, state, held, null, FPS, replay.gameSettings, SUB);
+    if (!next || !next.discs) break;
+    if (next.fte >= 0) { state = next; break; }
+    if (!next.discs.some(d => d != null)) { state = next; break; }
+    state = next;
     tick++;
-    if (tick > 3000) break;
   }
   
   fs.writeFileSync(outputPath, outLines.join('\n') + '\n');
-  console.log(`Saved processed Bonkverse tensor replay to ${outputPath}`);
+  console.log(`Saved processed Bonkverse tensor replay to ${outputPath} (${outLines.length} rows)`);
 }
 // ----------------------------------------------
 
@@ -531,11 +540,10 @@ async function serveMode(){
     if (prevAlive && !nextAlive) {
       reward -= 3.0; isDone = 1; process.stderr.write(`Env ${i} DIED!\n`);
     } else if (nextAlive && prevFte === -1 && nextFte >= 0) {
-      // Goal flip: ego survived the goal tick => win
       reward += 6.0 + 1.5 * Math.max(0, 1 - next.rl / MAX_ROUND_TICKS);
       isDone = 1; process.stderr.write(`Env ${i} WON!\n`);
     } else if (nextFte === 0) {
-      isDone = 1; // safety net, no win reward unless already caught above
+      isDone = 1;
     }
     
     if (nextAlive && nextBall) {
