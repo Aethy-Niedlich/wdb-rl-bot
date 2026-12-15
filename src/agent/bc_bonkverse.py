@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import random
+from collections import Counter
 import numpy as np
 import torch
 import torch.nn as nn
@@ -60,21 +61,22 @@ def main():
         print("Not enough data.")
         return
 
+    labels = [train_ds[i][1].item() for i in range(len(train_ds))]
+    print("Train label counts:", Counter(labels))
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = WDBPolicy(obs_dim=122, vocab_size=VOCAB_SIZE).to(device)
 
-    labels = [train_ds[i][1].item() for i in range(len(train_ds))]
-    counts = np.bincount(labels, minlength=VOCAB_SIZE)
-    weights = len(labels) / (VOCAB_SIZE * (counts + 1))
-    criterion = nn.CrossEntropyLoss(weight=torch.tensor(weights, dtype=torch.float32).to(device))
-    optimizer = optim.Adam(model.parameters(), lr=1e-4)
+    criterion = nn.CrossEntropyLoss()
+    optimizer = optim.Adam(model.parameters(), lr=3e-4)
 
     best_val = float("inf")
     patience = 0
+    max_patience = 6
     out_path = "/content/wdb-rl-bot/checkpoints/bc_bonkverse.pt"
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
-    for epoch in range(30):
+    for epoch in range(60):
         model.train()
         train_loss = 0.0
         train_loader = DataLoader(train_ds, batch_size=128, shuffle=True)
@@ -113,10 +115,21 @@ def main():
             print(f"  -> Saved {out_path}")
         else:
             patience += 1
-            print(f"  -> No improvement. Patience: {patience}/3")
-            if patience >= 3:
+            print(f"  -> No improvement. Patience: {patience}/{max_patience}")
+            if patience >= max_patience:
                 print("Early stopping.")
                 break
+
+    # Sanity check: validation prediction distribution
+    model.load_state_dict(torch.load(out_path, map_location=device))
+    model.eval()
+    preds_all = []
+    with torch.no_grad():
+        for feats, _ in DataLoader(val_ds, batch_size=256):
+            feats = feats.to(device)
+            logits, _ = model(feats)
+            preds_all.extend(torch.argmax(logits, dim=1).cpu().tolist())
+    print("Val pred action id counts:", Counter(preds_all))
 
 
 if __name__ == "__main__":
