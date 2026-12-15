@@ -42,6 +42,23 @@ const isB2 = x => x && typeof x === 'object' && (x.Common || x.Dynamics);
 box2d = isB2(box2d) ? box2d : isB2(globalThis.Box2D) ? globalThis.Box2D : isB2(amd) ? amd : amd;
 const bonk = (await import('./bonk-core.mjs')).createBonkCore(box2d, { thumbScale: 1 });
 
+// Resolve JsRuleBoss from bridge modules if present; fallback to idle/null boss.
+let JsRuleBoss = null;
+for (const modPath of ['./js_rule_boss.mjs', './opponents.mjs', './boss_rule.mjs', './boss.mjs', './boss.mjs']) {
+  try {
+    const mod = await import(modPath);
+    if (mod && mod.JsRuleBoss) { JsRuleBoss = mod.JsRuleBoss; break; }
+    if (mod && mod.default && mod.default.JsRuleBoss) { JsRuleBoss = mod.default.JsRuleBoss; break; }
+  } catch (_) { /* ignore missing/broken optional module */ }
+}
+if (!JsRuleBoss) {
+  JsRuleBoss = class JsRuleBoss {
+    constructor(...args) { this.args = args; }
+    // Null/idle boss: always returns mask 0 (no keys pressed)
+    act(state, oppSlot, egoSlot, stepCount) { return 0; }
+  };
+}
+
 const step = bonk.Physics.prototype.step;
 const FPS = 30, SUB = 1;
 
@@ -272,10 +289,13 @@ function buildObs(state, egoSlot, prevActionMask, outBuf, baseOffset) {
         }
         if (ball) {
             const bx = ball.p[0], by = ball.p[1];
-            const dist = Math.sqrt((bx - ego.x) ** 2 + (by - ego.y) ** 2) - 1.0417;
-            if (dist < 10.0 && dist >= 0) {
-                const nrm = Math.sqrt((bx - ego.x) ** 2 + (by - ego.y) ** 2);
-                candidates.push({ dx: (bx - ego.x) / nrm * dist, dy: (by - ego.y) / nrm * dist, d: dist, is_ball: true });
+            const cdx = bx - ego.x, cdy = by - ego.y;
+            const centerD = Math.hypot(cdx, cdy);
+            const dist = centerD - 1.0417;
+            if (dist < 10.0) {
+                const nrm = centerD > 1e-6 ? centerD : 1;
+                const clampedD = Math.max(0, dist);
+                candidates.push({ dx: (cdx / nrm) * clampedD, dy: (cdy / nrm) * clampedD, d: clampedD, is_ball: true });
             }
         }
         candidates.sort((a, b) => a.d - b.d);
@@ -292,7 +312,8 @@ function buildObs(state, egoSlot, prevActionMask, outBuf, baseOffset) {
         outBuf[baseOffset + 117] = 0.0;
     }
 
-    outBuf[baseOffset + 120] = (state.rl ?? 0) / 2000.0; outBuf[baseOffset + 121] = (state.ftu ?? -1) > 0 ? 1.0 : 0.0;
+    outBuf[baseOffset + 120] = (state.rl ?? 0) / 2000.0;
+    outBuf[baseOffset + 121] = (state.ftu ?? -1) > -1 ? 1.0 : 0.0;
 }
 
 function decodeInputs(b64){
@@ -322,7 +343,7 @@ if (process.argv[2] === '--serve') {
   probeMode();
 }
 
-// --- NEW: NATIVE BONKVERSE TENSOR HARVESTER ---
+// --- NATIVE BONKVERSE TENSOR HARVESTER ---
 export function harvestTensors(replayPath, outputPath, egoSlot = 0) {
   const replay = JSON.parse(fs.readFileSync(replayPath, 'utf8'));
   const byTick = decodeInputs(replay.inputs);
@@ -334,14 +355,12 @@ export function harvestTensors(replayPath, outputPath, egoSlot = 0) {
   let prevMask = 0;
   const outBuf = new Float32Array(OBS_DIM);
   
-  while (state.fte !== 0) {
+  while (state && state.fte !== 0) {
     const inputs = byTick[tick] || [];
     
-    // 1. Get current observation based on state BEFORE stepping
     buildObs(state, egoSlot, prevMask, outBuf, 0);
     const obsArray = Array.from(outBuf);
     
-    // 2. Get action for this tick
     const act = inputs[egoSlot] || { left: false, right: false, up: false, down: false, action: false, action2: false };
     let mask = 0;
     if (act.left) mask |= 1;
@@ -352,10 +371,8 @@ export function harvestTensors(replayPath, outputPath, egoSlot = 0) {
     if (act.action2) mask |= 32;
     prevMask = mask;
     
-    // 3. Write the tensor row
     outLines.push(JSON.stringify({ obs: obsArray, action: mask }));
     
-    // 4. Step physics
     state = step.call(bonk.Physics, state, inputs, null, FPS, replay.gameSettings, SUB);
     if (!state || !state.discs) break;
     
@@ -476,23 +493,24 @@ async function serveMode(){
 
   function stepOne(i, actionId) {
     const env = envs[i];
-    if (!env) { doneBuf[i] = 1; rewBuf[i] = 0; rlBuf[i] = 0; buildObs(null, 0, 0, obsBuf, i * OBS_DIM); return; }
+    if (!env || !env.state) { doneBuf[i] = 1; rewBuf[i] = 0; rlBuf[i] = 0; buildObs(null, 0, 0, obsBuf, i * OBS_DIM); return; }
     const prev = env.state;
-    
-    if (!prev || prev.fte === 0) {
-      doneBuf[i] = 1; rewBuf[i] = 0; rlBuf[i] = (prev?.rl ?? 0) | 0; buildObs(prev, env.egoSlot, env.lastMask, obsBuf, i * OBS_DIM); return;
+    if (!prev.discs || prev.fte === 0 || env.egoSlot < 0 || env.egoSlot >= prev.discs.length || prev.discs[env.egoSlot] == null) {
+      doneBuf[i] = 1; rewBuf[i] = 0; rlBuf[i] = (prev.rl ?? 0) | 0;
+      buildObs(prev, env.egoSlot, env.lastMask, obsBuf, i * OBS_DIM); return;
     }
-    
-    const prevAlive = prev.discs[env.egoSlot] != null;
+    const prevAlive = true;
     const mask = VOCAB[actionId] !== undefined ? VOCAB[actionId] : 0;
     env.lastMask = mask;
     
     const inp = new Array(prev.discs.length);
-    if (env.egoSlot >= 0 && env.egoSlot < inp.length) inp[env.egoSlot] = maskToAct(mask);
+    inp[env.egoSlot] = maskToAct(mask);
     
     const oppSlot = env.egoSlot === 0 ? 1 : 0;
-    const oppMask = env.boss.act(prev, oppSlot, env.egoSlot, env.stepCount);
-    if (prev.discs[oppSlot]) inp[oppSlot] = maskToAct(oppMask);
+    if (prev.discs[oppSlot]) {
+      const oppMask = env.boss ? env.boss.act(prev, oppSlot, env.egoSlot, env.stepCount) : 0;
+      inp[oppSlot] = maskToAct(oppMask ?? 0);
+    }
     
     const next = step.call(bonk.Physics, prev, inp, null, FPS, env.gameSettings, SUB);
     if (!next || !next.discs) { doneBuf[i] = 1; rewBuf[i] = 0; buildObs(null, 0, 0, obsBuf, i * OBS_DIM); return; }
@@ -503,14 +521,22 @@ async function serveMode(){
     const prevFte = prev.fte;
     const nextFte = next.fte;
     const nextAlive = next.discs[env.egoSlot] != null;
-    const nextBall = next.physics.bodies.find(b => b && b.s && b.s.n === 'DeathBall');
+    const prevBall = prev.physics?.bodies?.find(b => b && b.s && b.s.n === 'DeathBall');
+    const nextBall = next.physics?.bodies?.find(b => b && b.s && b.s.n === 'DeathBall');
     
     let reward = 0.0;
     let isTrunc = 0;
     let isDone = 0;
 
-    if (prevAlive && !nextAlive) { reward -= 3.0; isDone = 1; process.stderr.write(`Env ${i} DIED!\n`); }
-    if (nextFte === 0 && nextAlive) { reward += 6.0 + 1.5 * Math.max(0, 1 - next.rl / MAX_ROUND_TICKS); isDone = 1; process.stderr.write(`Env ${i} WON!\n`); }
+    if (prevAlive && !nextAlive) {
+      reward -= 3.0; isDone = 1; process.stderr.write(`Env ${i} DIED!\n`);
+    } else if (nextAlive && prevFte === -1 && nextFte >= 0) {
+      // Goal flip: ego survived the goal tick => win
+      reward += 6.0 + 1.5 * Math.max(0, 1 - next.rl / MAX_ROUND_TICKS);
+      isDone = 1; process.stderr.write(`Env ${i} WON!\n`);
+    } else if (nextFte === 0) {
+      isDone = 1; // safety net, no win reward unless already caught above
+    }
     
     if (nextAlive && nextBall) {
         const ego = next.discs[env.egoSlot];
@@ -523,14 +549,14 @@ async function serveMode(){
             reward += 0.03 * Math.max(0, canonVx / 600);
         } else if (prevEgo.swing && canonVx > 190) {
             reward += 0.40 * Math.min(1.5, canonVx / 600);
-        } else {
+        } else if (prevBall) {
             const dPrev = Math.hypot(prevBall.p[0] - prevEgo.x, prevBall.p[1] - prevEgo.y);
             const dist = Math.hypot(nextBall.p[0] - ego.x, nextBall.p[1] - ego.y);
             if (dist > 65 && bspd < 480) reward += 0.005 * Math.max(-3, Math.min(3, dPrev - dist));
         }
     }
 
-    if (!isDone && ((prevFte === -1 && nextFte >= 0) || (next.rl > MAX_ROUND_TICKS))) { isTrunc = 1; isDone = 1; }
+    if (!isDone && next.rl > MAX_ROUND_TICKS) { isTrunc = 1; isDone = 1; }
     
     doneBuf[i] = isDone; truncBuf[i] = isTrunc; rewBuf[i] = reward; rlBuf[i] = next.rl | 0;
     buildObs(next, env.egoSlot, env.lastMask, obsBuf, i * OBS_DIM);
@@ -561,9 +587,10 @@ async function serveMode(){
 
       if (roundStartCache.has(cacheKey)) {
         const cached = roundStartCache.get(cacheKey);
-        let egoSlot = cached.discs.findIndex(d => d !== null && d.team === desc.ego_team);
-        if (egoSlot === -1) egoSlot = cached.discs.findIndex(d => d !== null);
-        return { state: cached, egoSlot, gameSettings: cached.gameSettings, boss: new JsRuleBoss(true, true, 1, false, false), stepCount: 0, lastMask: 0 };
+        const cloned = structuredClone(cached);
+        let egoSlot = cloned.discs.findIndex(d => d !== null && d.team === desc.ego_team);
+        if (egoSlot === -1) egoSlot = cloned.discs.findIndex(d => d !== null);
+        return { state: cloned, egoSlot, gameSettings: cloned.gameSettings, boss: new JsRuleBoss(true, true, 1, false, false), stepCount: 0, lastMask: 0 };
       }
 
       const players = desc.players ?? [{id: 0, team: 2}, {id: 1, team: 3}];
@@ -577,7 +604,7 @@ async function serveMode(){
       }
       
       s.gameSettings = settings; 
-      roundStartCache.set(cacheKey, s);
+      roundStartCache.set(cacheKey, structuredClone(s));
       
       let egoSlot = s.discs.findIndex(d => d !== null && d.team === desc.ego_team);
       if (egoSlot === -1) egoSlot = s.discs.findIndex(d => d !== null);
